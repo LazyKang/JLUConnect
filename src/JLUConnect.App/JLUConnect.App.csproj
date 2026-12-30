@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>JLUConnect.App</RootNamespace>
+    <AssemblyName>JLUConnect.App</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WPF owns the entry point and sets DPI via the manifest. The notification icon runs in the background agent. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationIcon>Assets\jluconnect.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="JLUConnect.Desktop.Tests" />
+    <Compile Remove="Services/TrayIconHost.cs" />
+    <Resource Include="Assets\jluconnect.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\JLUConnect.Core\JLUConnect.Core.csproj" />
+    <ProjectReference Include="..\JLUConnect.Infrastructure\JLUConnect.Infrastructure.csproj" />
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+  </ItemGroup>
+</Project>

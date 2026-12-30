@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ApplicationIcon>../JLUConnect.App/Assets/jluconnect.ico</ApplicationIcon>
+    <RootNamespace>JLUConnect.Agent</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../JLUConnect.Infrastructure/JLUConnect.Infrastructure.csproj" />
+    <PackageReference Include="Serilog.Extensions.Logging" Version="10.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.16" />
+    <InternalsVisibleTo Include="JLUConnect.Desktop.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,137 @@
+<ui:FluentWindow x:Class="JLUConnect.App.Views.MainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:views="clr-namespace:JLUConnect.App.Views"
+                 Title="吉连 JLU Connect"
+                 Icon="pack://application:,,,/JLUConnect.App;component/Assets/jluconnect.ico"
+                 FontFamily="Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"
+                 UseLayoutRounding="True"
+                 Width="1020"
+                 Height="760"
+                 MinWidth="840"
+                 MinHeight="600"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <ui:TitleBar Grid.Row="0"
+                     Title="吉连 JLU Connect"
+                     ShowMaximize="True"
+                     ShowMinimize="True">
+            <ui:TitleBar.Icon>
+                <ui:ImageIcon Source="pack://application:,,,/JLUConnect.App;component/Assets/jluconnect.ico"
+                              Width="18"
+                              Height="18" />
+            </ui:TitleBar.Icon>
+            <ui:TitleBar.TrailingContent>
+                <Border
+                        Background="{DynamicResource AppSubtleCardBrush}"
+                        BorderBrush="{DynamicResource AppCardBorderBrush}"
+                        BorderThickness="0.7"
+                        CornerRadius="10"
+                        Padding="10,2"
+                        Margin="0,0,10,0"
+                        VerticalAlignment="Center"
+                        ToolTip="实网模式会使用校园网账号。可在账户页切换本地模拟。">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Ellipse Width="6" Height="6" Fill="{DynamicResource LinkInk}" Margin="0,0,5,0" />
+                        <TextBlock Text="{Binding ModeLabel}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource InkMuted}" />
+                    </StackPanel>
+                </Border>
+            </ui:TitleBar.TrailingContent>
+        </ui:TitleBar>
+
+        <ui:NavigationView x:Name="RootNavigation"
+                           Grid.Row="1"
+                           PaneDisplayMode="Left"
+                           OpenPaneLength="166"
+                           IsBackButtonVisible="Collapsed"
+                           IsPaneToggleVisible="False"
+                           IsTopSeparatorVisible="False"
+                           IsFooterSeparatorVisible="False"
+                           BorderBrush="{DynamicResource AppCardBorderBrush}"
+                           Transition="FadeInWithSlide"
+                           TransitionDuration="180">
+            <ui:NavigationView.PaneHeader>
+                <TextBlock FontSize="11.5"
+                           Opacity="0.56"
+                           Margin="16,6,14,10">
+                    <Run Text="有线客户端 · " /><Run Text="{Binding EditionShortLabel, Mode=OneWay}" />
+                </TextBlock>
+            </ui:NavigationView.PaneHeader>
+
+            <ui:NavigationView.MenuItems>
+                <ui:NavigationViewItem Content="首页"
+                                       TargetPageType="{x:Type views:HomePage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Home24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem Content="流量统计"
+                                       TargetPageType="{x:Type views:TrafficPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="DataTrending24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem Content="网络诊断"
+                                       TargetPageType="{x:Type views:DiagnosticPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Stethoscope24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+                <ui:NavigationViewItem Content="账户管理"
+                                       TargetPageType="{x:Type views:AccountPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Person24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationView.MenuItems>
+
+            <ui:NavigationView.FooterMenuItems>
+                <ui:NavigationViewItem Content="设置"
+                                       TargetPageType="{x:Type views:SettingsPage}">
+                    <ui:NavigationViewItem.Icon>
+                        <ui:SymbolIcon Symbol="Settings24" />
+                    </ui:NavigationViewItem.Icon>
+                </ui:NavigationViewItem>
+            </ui:NavigationView.FooterMenuItems>
+
+            <ui:NavigationView.PaneFooter>
+                <Border Margin="10,4,10,12"
+                        Padding="12,10"
+                        CornerRadius="8"
+                        Background="{DynamicResource AppSubtleCardBrush}"
+                        BorderBrush="{DynamicResource AppCardBorderBrush}"
+                        BorderThickness="1">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" Fill="{Binding StatusDotHex}" Margin="0,0,7,0" />
+                            <TextBlock Text="{Binding StatusLabel}" FontSize="12" FontWeight="SemiBold" />
+                        </StackPanel>
+                        <TextBlock Text="{Binding MiniRateText}"
+                                   FontSize="11.5"
+                                   Opacity="0.68"
+                                   Style="{StaticResource MonoNumberStyle}"
+                                   Margin="14,3,0,0" />
+                    </StackPanel>
+                </Border>
+            </ui:NavigationView.PaneFooter>
+        </ui:NavigationView>
+
+        <!-- Floating Snackbar toast overlay -->
+        <ui:SnackbarPresenter x:Name="RootSnackbarPresenter"
+                              Grid.Row="1"
+                              Margin="24,0,24,16"
+                              VerticalAlignment="Bottom"
+                              HorizontalAlignment="Center" />
+    </Grid>
+</ui:FluentWindow>
