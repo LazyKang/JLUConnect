@@ -296,18 +296,27 @@ impl Drop for Session {
     }
 }
 impl Session {
-    pub async fn connect(login: &Login, local: Ipv4Addr, mac: [u8; 6]) -> Result<Self, Failure> {
-        let socket = UdpSocket::bind((local, PORT))
+    pub async fn connect_to(
+        login: &Login,
+        local: Ipv4Addr,
+        mac: [u8; 6],
+        server_ip: Ipv4Addr,
+        server_port: u16,
+    ) -> Result<Self, Failure> {
+        let socket = UdpSocket::bind((local, server_port))
             .await
             .map_err(|e| match e.kind() {
                 io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied => Failure::PortOccupied,
                 _ => Failure::NetworkUnavailable,
             })?;
         socket
-            .connect((CAMPUS, PORT))
+            .connect((server_ip, server_port))
             .await
             .map_err(|_| Failure::NetworkUnavailable)?;
         Self::start(socket, login, local, mac).await
+    }
+    pub async fn connect(login: &Login, local: Ipv4Addr, mac: [u8; 6]) -> Result<Self, Failure> {
+        Self::connect_to(login, local, mac, CAMPUS, PORT).await
     }
     async fn start(
         socket: UdpSocket,
@@ -406,6 +415,93 @@ impl Session {
             let _ = exchange(&self.socket, &pkt[..], 4, 1, 500).await;
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayUsage {
+    pub used_minutes: u64,
+    pub used_flow_kb: u64,
+    pub gateway_balance_cents: Option<i64>,
+    pub fetched_at: i64,
+}
+
+fn extract_js_digits(html: &str, key: &str) -> Option<u64> {
+    let bytes = html.as_bytes();
+    let kbytes = key.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = html[start..].find(key) {
+        let abs = start + pos;
+        let prev_ok = abs == 0
+            || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
+        let after = abs + kbytes.len();
+        if prev_ok && after < bytes.len() && bytes[after] == b'=' {
+            let mut idx = after + 1;
+            while idx < bytes.len() && (bytes[idx] == b' ' || bytes[idx] == b'\t') {
+                idx += 1;
+            }
+            if idx < bytes.len() && (bytes[idx] == b'\'' || bytes[idx] == b'"') {
+                idx += 1;
+            }
+            while idx < bytes.len() && bytes[idx] == b' ' {
+                idx += 1;
+            }
+            let digit_start = idx;
+            while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                idx += 1;
+            }
+            if idx > digit_start {
+                if let Ok(val) = html[digit_start..idx].parse::<u64>() {
+                    return Some(val);
+                }
+            }
+        }
+        start = abs + kbytes.len();
+    }
+    None
+}
+
+pub fn parse_gateway_html(html: &str, fetched_at: i64) -> Option<GatewayUsage> {
+    let used_minutes = extract_js_digits(html, "time")?;
+    let used_flow_kb = extract_js_digits(html, "flow")?;
+    let fsele = extract_js_digits(html, "fsele").unwrap_or(0);
+    let fee = extract_js_digits(html, "fee");
+    let gateway_balance_cents = if fsele == 1 {
+        fee.map(|v| (v / 100) as i64)
+    } else {
+        None
+    };
+    Some(GatewayUsage {
+        used_minutes,
+        used_flow_kb,
+        gateway_balance_cents,
+        fetched_at,
+    })
+}
+
+pub async fn fetch_gateway_usage(server_ip: Ipv4Addr) -> Option<GatewayUsage> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let res = timeout(Duration::from_millis(2500), async {
+        let mut stream = tokio::net::TcpStream::connect((server_ip, 80))
+            .await
+            .ok()?;
+        let req = format!("GET / HTTP/1.0\r\nHost: {server_ip}\r\nConnection: close\r\n\r\n");
+        stream.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = Vec::with_capacity(8192);
+        let mut chunk = [0u8; 4096];
+        while buf.len() < 65536 {
+            let n = stream.read(&mut chunk).await.ok()?;
+            if n == 0 {
+                break;
+            }
+            let take = n.min(65536 - buf.len());
+            buf.extend_from_slice(&chunk[..take]);
+        }
+        let html = String::from_utf8_lossy(&buf);
+        parse_gateway_html(&html, chrono::Utc::now().timestamp())
+    })
+    .await;
+    res.ok().flatten()
 }
 
 #[cfg(test)]

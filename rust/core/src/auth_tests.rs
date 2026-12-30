@@ -103,3 +103,18 @@ async fn malformed_response_is_rejected() {
     s.send_to(&[2], c.local_addr().unwrap()).await.unwrap();
     assert_eq!(challenge(&c, 4, 200).await, Err(Failure::ServerRejected));
 }
+#[test]
+fn gateway_html_parser_handles_jlu_and_fee_enabled() {
+    let sample = "flow0=flow%1024;fee1=fee-fee%100;time='24680     ';flow='54844780  ';fsele=0;fee='1234567890';";
+    let parsed = parse_gateway_html(sample, 1700000000).unwrap();
+    assert_eq!(parsed.used_minutes, 24680);
+    assert_eq!(parsed.used_flow_kb, 54844780);
+    assert_eq!(parsed.gateway_balance_cents, None);
+    assert_eq!(parsed.fetched_at, 1700000000);
+
+    let with_fee = "time='120 ';flow='1024 ';fsele=1;fee='605000';";
+    let parsed2 = parse_gateway_html(with_fee, 1700000001).unwrap();
+    assert_eq!(parsed2.gateway_balance_cents, Some(6050));
+
+    assert!(parse_gateway_html("<html>no fields</html>", 0).is_none());
+}

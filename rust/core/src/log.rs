@@ -67,6 +67,19 @@ pub fn warn(tag: &str, msg: &str) {
     write("WARN", tag, msg);
 }
 
+pub fn read_recent(max_lines: usize) -> Vec<String> {
+    let Some(logs_dir) = log_dir() else {
+        return vec![];
+    };
+    let path = logs_dir.join("jlu-connect.log");
+    let Ok(content) = fs::read_to_string(&path) else {
+        return vec![];
+    };
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].iter().map(|s| (*s).to_string()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -13,7 +13,7 @@ const out = process.env.JLU_PREVIEW_DIR
     args: ['--disable-background-networking', '--no-first-run'],
   })
   try {
-    const page = await browser.newPage({ viewport: { width: 1050, height: 735 }, colorScheme: 'light' })
+    const page = await browser.newPage({ viewport: { width: 404, height: 668 }, colorScheme: 'light' })
     const errors = []
     page.on('pageerror', (e) => errors.push(e.message))
     await page.route('**/*', (route) => {
@@ -144,20 +144,20 @@ const out = process.env.JLU_PREVIEW_DIR
       ticks.length > 0 && Math.max(...ticks) < 10,
       'unexpected speed chart axis ' + ticks.join(','),
     )
-    const nav = async (label) => page.locator('nav').getByText(label).click({ timeout: 3000 })
-    await nav('流量与历史')
+    const nav = async (label) => page.locator('nav').getByText(label, { exact: true }).click({ timeout: 3000 })
+    await nav('流量')
     await capture('history')
-    await nav('网络诊断')
+    await nav('诊断')
     await page.getByText('检查正常').waitFor({ timeout: 3000 })
-    await nav('账户管理')
+    await nav('账户')
     await capture('account')
-    await nav('偏好设置')
+    await nav('设置')
     await page.getByText('深色').click()
     await page.getByRole('switch', { name: '紧凑首页' }).click()
     await page.waitForSelector('#desktop.dark.compact', { timeout: 3000 })
     await capture('settings')
-    await nav('网络概览')
-    await page.setViewportSize({ width: 810, height: 610 })
+    await nav('概览')
+    await page.setViewportSize({ width: 370, height: 580 })
     await capture('compact')
     await page.getByRole('button', { name: '断开连接' }).click()
     await page.getByPlaceholder('吉大邮箱前缀').fill('example')

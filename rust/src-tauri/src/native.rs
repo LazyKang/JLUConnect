@@ -12,7 +12,24 @@ use windows_sys::Win32::{
 static APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static HOTKEY: AtomicBool = AtomicBool::new(false);
 static HWND_CELL: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static NOTIFY_GEN: AtomicUsize = AtomicUsize::new(0);
 const WM_SYNC_HOTKEY: u32 = WM_APP + 1;
+const NOTIFY_UID: u32 = 9001;
+
+fn copy_wide(dst: &mut [u16], s: &str) {
+    if dst.is_empty() {
+        return;
+    }
+    let mut i = 0;
+    for unit in s.encode_utf16() {
+        if i + 1 >= dst.len() {
+            break;
+        }
+        dst[i] = unit;
+        i += 1;
+    }
+    dst[i] = 0;
+}
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
@@ -52,6 +69,64 @@ pub fn open_portal() {
             SW_SHOWNORMAL,
         );
     }
+}
+pub fn open_wifi_portal() {
+    unsafe {
+        ShellExecuteW(
+            null_mut(),
+            wide("open").as_ptr(),
+            wide("http://10.100.61.3/").as_ptr(),
+            null(),
+            null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+pub fn notify(title: &str, body: &str, warning: bool) {
+    let raw = HWND_CELL.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let gen = NOTIFY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    let hwnd = raw as HWND;
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: NOTIFY_UID,
+        uFlags: NIF_INFO | NIF_ICON | NIF_TIP,
+        hIcon: unsafe {
+            let icon = LoadIconW(GetModuleHandleW(null()), 32512 as *const u16);
+            if icon.is_null() {
+                LoadIconW(null_mut(), 32512 as *const u16)
+            } else {
+                icon
+            }
+        },
+        dwInfoFlags: if warning { NIIF_WARNING } else { NIIF_INFO },
+        ..Default::default()
+    };
+    copy_wide(&mut nid.szTip, "吉连 · JLU Connect");
+    copy_wide(&mut nid.szInfoTitle, title);
+    copy_wide(&mut nid.szInfo, body);
+    unsafe {
+        Shell_NotifyIconW(NIM_DELETE, &nid);
+        Shell_NotifyIconW(NIM_ADD, &nid);
+    }
+    let hwnd_raw = raw;
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(9));
+        if NOTIFY_GEN.load(Ordering::Acquire) == gen {
+            let cleanup = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd_raw as HWND,
+                uID: NOTIFY_UID,
+                ..Default::default()
+            };
+            unsafe {
+                Shell_NotifyIconW(NIM_DELETE, &cleanup);
+            }
+        }
+    });
 }
 pub fn open_path(path: &std::path::Path) {
     let target = wide(&path.to_string_lossy());
@@ -99,6 +174,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
             if HOTKEY.swap(false, Ordering::AcqRel) {
                 UnregisterHotKey(hwnd, 1);
             }
+            let cleanup = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: NOTIFY_UID,
+                ..Default::default()
+            };
+            Shell_NotifyIconW(NIM_DELETE, &cleanup);
             HWND_CELL.store(0, Ordering::Release);
             0
         }

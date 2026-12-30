@@ -143,10 +143,65 @@ async fn demo_diagnose_includes_extended_checks() {
         "校内 DNS 解析",
         "校内服务可达",
         "互联网连通",
+        "IPv6 连通性",
     ] {
         assert!(names.contains(&expected), "missing check {expected}");
     }
     assert_eq!(report["demo"], true);
+    c.ask(Command::Quit).await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn export_diagnostics_redacts_addresses() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    let out = c.ask(Command::ExportDiagnostics).await.unwrap();
+    let text = out["text"].as_str().unwrap();
+    assert!(text.contains("脱敏排障报告"));
+    assert!(text.contains("IPv6 连通性"));
+    assert!(!text.contains("192.0.2.8"));
+    c.ask(Command::Quit).await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn server_change_blocked_while_connected_and_quota_due_updates() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    let mut p = c.snapshot().preferences;
+    p.server_ip = "10.100.61.9".into();
+    assert!(c.ask(Command::Save(p)).await.is_err());
+
+    let mut p2 = c.snapshot().preferences;
+    p2.quota_gb = 1;
+    c.ask(Command::Save(p2)).await.unwrap();
+    assert!(!c.snapshot().quota_due);
+    c.ask(Command::Quit).await.unwrap();
+}
+#[tokio::test(start_paused = true)]
+async fn demo_billing_import_and_gateway_usage_work() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    assert!(c.snapshot().gateway_usage.is_some());
+    let imported = c
+        .ask(Command::ImportPortalText(
+            "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(imported["balanceCents"], 4000);
+    let snap = c.snapshot();
+    assert_eq!(snap.billing.estimated_balance_cents, Some(4000));
+    assert!(snap.billing.mac_mismatch);
+    let diag = c.ask(Command::ExportDiagnostics).await.unwrap();
+    let text = diag["text"].as_str().unwrap();
+    assert!(text.contains("登记 MAC 核对"));
+    assert!(!text.contains("02:00:00:00:00:99"));
+    c.ask(Command::SaveBilling {
+        balance_yuan: None,
+        registered_mac: None,
+        clear: true,
+    })
+    .await
+    .unwrap();
+    assert_eq!(c.snapshot().billing.estimated_balance_cents, None);
     c.ask(Command::Quit).await.unwrap();
 }
 #[tokio::test(start_paused = true)]

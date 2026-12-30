@@ -228,6 +228,9 @@ fn physical(name: &str, description: &str) -> bool {
     .any(|key| s.contains(key))
 }
 pub fn adapters() -> Vec<Adapter> {
+    adapters_for(CAMPUS)
+}
+pub fn adapters_for(target: Ipv4Addr) -> Vec<Adapter> {
     let mut result = Vec::new();
     unsafe {
         let mut size = 16384u32;
@@ -253,7 +256,7 @@ pub fn adapters() -> Vec<Adapter> {
             break;
         }
         let mut selected = 0;
-        let route = GetBestInterface(u32::from_ne_bytes(CAMPUS.octets()), &mut selected) == 0;
+        let route = GetBestInterface(u32::from_ne_bytes(target.octets()), &mut selected) == 0;
         let mut p = bytes.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !p.is_null() {
             let a = &*p;
@@ -355,6 +358,9 @@ pub fn select(list: &[Adapter], pinned: &str) -> Option<Adapter> {
 }
 
 pub fn port_owner(ip: Option<Ipv4Addr>) -> Result<Option<String>, Failure> {
+    port_owner_on(ip, PORT)
+}
+pub fn port_owner_on(ip: Option<Ipv4Addr>, port: u16) -> Result<Option<String>, Failure> {
     unsafe {
         let mut size = 0u32;
         GetExtendedUdpTable(
@@ -390,7 +396,7 @@ pub fn port_owner(ip: Option<Ipv4Addr>) -> Result<Option<String>, Failure> {
             }
             for row in buf[1..].chunks_exact(3).take(n) {
                 let pid = row[2];
-                if u16::from_be(row[1] as u16) != PORT || pid == std::process::id() {
+                if u16::from_be(row[1] as u16) != port || pid == std::process::id() {
                     continue;
                 }
                 if row[0] != 0 && ip.is_some_and(|addr| addr.octets() != row[0].to_ne_bytes()) {
@@ -413,6 +419,13 @@ impl Vault {
         Self(wide(&format!(
             "JLUConnect.Rust/{}",
             short_hash(&dir.to_string_lossy().to_lowercase())
+        )))
+    }
+    pub fn for_account(dir: &Path, account_id: &str) -> Self {
+        Self(wide(&format!(
+            "JLUConnect.Rust/{}/{}",
+            short_hash(&dir.to_string_lossy().to_lowercase()),
+            account_id
         )))
     }
     pub fn save(&self, login: &Login) -> Result<(), Failure> {
@@ -512,6 +525,27 @@ pub struct SystemProxy {
     pub enabled: bool,
     pub server: String,
     pub pac_url: String,
+}
+
+pub fn copy_text(text: &str) -> bool {
+    use std::{
+        io::Write,
+        os::windows::process::CommandExt,
+        process::{Command, Stdio},
+    };
+    let Ok(mut child) = Command::new("clip.exe")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(0x08000000)
+        .spawn()
+    else {
+        return false;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    child.wait().is_ok_and(|s| s.success())
 }
 
 pub fn system_proxy() -> SystemProxy {

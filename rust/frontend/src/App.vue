@@ -15,11 +15,10 @@ import {
   Activity,
   CircleUserRound,
   Settings2,
-  Cable,
   ArrowDown,
   ArrowUp,
+  ArrowLeft,
   Minus,
-  Square,
   X,
   Check,
   RefreshCw,
@@ -40,11 +39,11 @@ import {
   Trash2,
   EthernetPort,
   FlaskConical,
-  ArrowRight,
   Bell,
   CircleCheck,
   CircleAlert,
   FolderOpen,
+  Gauge,
 } from 'lucide-vue-next'
 import Campus from './components/Campus.vue'
 import Toggle from './components/Toggle.vue'
@@ -54,6 +53,7 @@ import {
   bytes,
   amount,
   duration,
+  formatMinutes,
   formatTime,
   type Snapshot,
   type Prefs,
@@ -62,11 +62,11 @@ import {
 } from './api'
 const Plot = defineAsyncComponent(() => import('./components/Plot.vue'))
 const views = [
-  { id: 'home', name: '网络概览', icon: LayoutDashboard },
-  { id: 'history', name: '流量与历史', icon: ChartNoAxesCombined },
-  { id: 'diagnose', name: '网络诊断', icon: Activity },
-  { id: 'account', name: '账户管理', icon: CircleUserRound },
-  { id: 'settings', name: '偏好设置', icon: Settings2 },
+  { id: 'home', name: '概览', title: '网络概览', icon: LayoutDashboard },
+  { id: 'history', name: '流量', title: '流量与历史', icon: ChartNoAxesCombined },
+  { id: 'diagnose', name: '诊断', title: '网络诊断', icon: Activity },
+  { id: 'account', name: '账户', title: '账户管理', icon: CircleUserRound },
+  { id: 'settings', name: '设置', title: '偏好设置', icon: Settings2 },
 ] as const
 type Page = (typeof views)[number]['id']
 const page = ref<Page>('home')
@@ -78,6 +78,21 @@ const active = computed(() =>
   ['online', 'waiting', 'connecting', 'retrying', 'suspended'].includes(status.value),
 )
 const online = computed(() => status.value === 'online')
+const enteredMain = ref(false)
+const preLoginView = ref<'login' | 'diagnose' | 'settings'>('login')
+const previewForm = ref(false)
+const showDashboard = computed(
+  () => status.value === 'online' || (enteredMain.value && active.value),
+)
+watch(status, (next) => {
+  if (next === 'online') {
+    enteredMain.value = true
+    preLoginView.value = 'login'
+    previewForm.value = false
+  } else if (next === 'offline' || next === 'paused') {
+    enteredMain.value = false
+  }
+})
 const statusName = computed(
   () =>
     ({
@@ -104,8 +119,9 @@ const report = shallowRef<Diagnosis>()
 const user = ref(''),
   password = ref(''),
   reveal = ref(false),
-  remember = ref(false),
+  remember = ref(true),
   switching = ref(false)
+const savedAccounts = computed(() => state.value?.accounts ?? [])
 const usingSaved = computed(() => !!state.value?.accountHint && !switching.value)
 const logging = computed(() => !active.value && !state.value?.demo && !usingSaved.value)
 const toast = ref(''),
@@ -113,7 +129,48 @@ const toast = ref(''),
   busy = ref(false),
   pending = ref(''),
   reminder = ref(''),
+  quotaGb = ref(0),
+  serverIp = ref(''),
+  serverPort = ref(61440),
+  showCalibrate = ref(false),
+  portalPaste = ref(''),
+  calBalance = ref(''),
+  calMac = ref(''),
   loadingDiag = ref(false)
+const billing = computed(() => state.value?.billing)
+const gwUsage = computed(() => state.value?.gatewayUsage)
+const balanceLabel = computed(() => {
+  const cents = billing.value?.estimatedBalanceCents
+  if (cents == null) return '未同步'
+  return '¥ ' + (cents / 100).toFixed(2)
+})
+const alertBadge = computed(() => {
+  if (billing.value?.estimatedBalanceCents == null) return { text: '待同步', cls: 'muted' }
+  return (
+    {
+      none: { text: '充足', cls: 'ok' },
+      low: { text: '偏低', cls: 'low' },
+      zero: { text: '已归零', cls: 'warn' },
+      arrears: { text: '预计欠费', cls: 'warn' },
+    }[billing.value.alert] ?? { text: '正常', cls: 'ok' }
+  )
+})
+const accountAlertDot = computed(
+  () =>
+    !!state.value?.reminderDue ||
+    ['zero', 'arrears'].includes(billing.value?.alert ?? '') ||
+    !!billing.value?.macMismatch,
+)
+const monthTotal = computed(
+  () => (history.value?.monthRx ?? 0) + (history.value?.monthTx ?? 0),
+)
+const monthBadgeBytes = computed(() => state.value?.monthBytes ?? monthTotal.value)
+const quotaLimitBytes = computed(() => (prefs.value?.quotaGb ?? 0) * 1073741824)
+const quotaPercent = computed(() =>
+  quotaLimitBytes.value > 0
+    ? Math.min(100, (monthTotal.value / quotaLimitBytes.value) * 100)
+    : 0,
+)
 const dialog = ref<HTMLDialogElement>()
 const media = matchMedia('(prefers-color-scheme:dark)')
 const systemDark = ref(media.matches)
@@ -131,19 +188,19 @@ const accents = [
   { key: 'violet', color: '#7953c4', label: '紫罗兰' },
 ] as const
 const toggles = [
-  { key: 'autoLogin', name: '启动时自动登录', desc: '使用本版记住的账号，手动断开后保持离线' },
-  { key: 'retry', name: '断线自动重连', desc: '网络超时后逐步重试，顶号、欠费或密码错误时暂停' },
-  { key: 'wake', name: '唤醒后恢复连接', desc: '休眠前在线时，等待有线网卡准备就绪' },
-  { key: 'startAtLogin', name: '开机启动', desc: '登录 Windows 后静默运行到托盘' },
-  { key: 'traySpeed', name: '托盘显示实时速率', desc: '将鼠标移到托盘图标查看上下行速度' },
-  { key: 'hotkey', name: '全局快捷键', desc: '按 Ctrl + Alt + J 打开吉连' },
-  { key: 'quiet', name: '全屏免打扰', desc: '全屏或演示时推迟续费提醒' },
-  { key: 'compact', name: '紧凑首页', desc: '收起校园插画，降低图表高度' },
+  { key: 'autoLogin', name: '启动时自动登录', desc: '手动断开后保持离线' },
+  { key: 'retry', name: '断线自动重连', desc: '超时逐步重试，顶号或欠费暂停' },
+  { key: 'wake', name: '唤醒后恢复连接', desc: '休眠前在线时自动恢复' },
+  { key: 'startAtLogin', name: '开机启动', desc: '登录后静默驻留托盘' },
+  { key: 'traySpeed', name: '托盘显示速率', desc: '悬停托盘查看上下行速度' },
+  { key: 'hotkey', name: '全局快捷键', desc: 'Ctrl + Alt + J 打开吉连' },
+  { key: 'quiet', name: '全屏免打扰', desc: '全屏演示时推迟通知' },
+  { key: 'compact', name: '紧凑首页', desc: '收起横幅插画，压缩图表' },
 ] as const
 const now = ref(Math.floor(Date.now() / 1000))
 const elapsed = computed(() => duration(now.value - (state.value?.connectedAt ?? now.value)))
 const retryText = computed(() =>
-  state.value?.retryAt ? ' · ' + Math.max(0, state.value.retryAt - now.value) + ' 秒后重试' : '',
+  state.value?.retryAt ? ' · ' + Math.max(0, state.value.retryAt - now.value) + 's 后重试' : '',
 )
 const current = computed(() => state.value?.samples.at(-1) ?? { down: 0, up: 0 })
 const stats = computed(() => [
@@ -159,11 +216,10 @@ const stats = computed(() => [
           : state.value.latency.toFixed(0),
       'ms',
     ],
-    icon: Activity,
+    icon: Gauge,
     tone: 'gold',
   },
 ])
-const maximized = ref(false)
 const axis = Array.from({ length: 61 }, (_, i) => (i === 60 ? '现在' : i - 60 + 's'))
 const speedPeak = computed(() =>
   Math.max(0, ...(state.value?.samples ?? []).map((s) => Math.max(s.down, s.up))),
@@ -188,14 +244,6 @@ const dailySeries = computed(() => {
   const div = dailyDiv.value
   return [daily.value.map((d) => d.rx / div), daily.value.map((d) => d.tx / div)]
 })
-const sums = computed(
-  () =>
-    [
-      ['本次运行', (state.value?.rx ?? 0) + (state.value?.tx ?? 0)],
-      ['今日流量', (daily.value.at(-1)?.rx ?? 0) + (daily.value.at(-1)?.tx ?? 0)],
-      ['近 7 日', daily.value.reduce((v, d) => v + d.rx + d.tx, 0)],
-    ] as [string, number][],
-)
 const slots = computed(() => history.value?.quality ?? [])
 const q = computed(() => {
   const ok = slots.value.reduce((n, s) => n + s.received, 0),
@@ -217,7 +265,7 @@ const recovery = computed(() => {
   let result = ''
   for (const e of rows) {
     if (e.kind === 'online') {
-      if (lost) result = '最近一次恢复用时 ' + duration(e.at - lost) + '，重试 ' + count + ' 次'
+      if (lost) result = '最近恢复用时 ' + duration(e.at - lost) + '，重试 ' + count + ' 次'
       lost = 0
       count = 0
       up = true
@@ -241,12 +289,11 @@ const names: Record<string, string> = {
 let toastTimer = 0,
   tick = 0,
   off1: (() => void) | undefined,
-  off2: (() => void) | undefined,
-  offResize: (() => void) | undefined
+  off2: (() => void) | undefined
 function tell(text: unknown) {
   toast.value = String(text)
   clearTimeout(toastTimer)
-  toastTimer = window.setTimeout(() => (toast.value = ''), 3300)
+  toastTimer = window.setTimeout(() => (toast.value = ''), 3200)
 }
 async function sync() {
   state.value = await api.state()
@@ -272,11 +319,16 @@ async function save(changes: Partial<Prefs>) {
   if (!prefs.value || busy.value) return
   await run(() => api.save({ ...prefs.value!, ...changes }), '设置已保存')
 }
+function toggleTheme() {
+  void save({ theme: dark.value ? 'light' : 'dark' })
+}
+function dockRight() {
+  void api.action('dock_right').catch(() => {})
+}
 function cancelSwitch() {
   switching.value = false
   password.value = ''
 }
-
 async function clearReminder() {
   reminder.value = ''
   await save({ reminder: '' })
@@ -304,11 +356,11 @@ async function connect() {
     await run(() => api.action('logout'))
     return
   }
-  if (!state.value?.demo && !usingSaved.value && (!user.value.trim() || !password.value)) {
+  const stored = (usingSaved.value || state.value?.demo) && !previewForm.value
+  if (!stored && (!user.value.trim() || !password.value)) {
     tell('请填写账号和密码')
     return
   }
-  const stored = usingSaved.value || state.value?.demo
   const result = api.login(
     stored ? '' : user.value.trim(),
     stored ? '' : password.value,
@@ -320,13 +372,89 @@ async function connect() {
   if (active.value) {
     user.value = ''
     switching.value = false
+    previewForm.value = false
+    enteredMain.value = status.value === 'online'
   }
 }
 async function simulate(what: 'kick' | 'timeout') {
   await run(() => api.action(what))
 }
 const portal = () => run(() => api.action('portal'))
+const wifiPortal = () => run(() => api.action('wifi_portal'))
 const demo = () => run(() => api.action('demo'))
+const refreshGateway = () => run(() => api.action('refresh_gateway'), '已刷新校方计费数据')
+async function selectAccount(id: string) {
+  await run(() => api.manageAccount('select', id), '已切换默认账号')
+}
+async function forgetOneAccount(id: string) {
+  await run(() => api.manageAccount('forget', id), '已移除该保存账号')
+}
+async function exportDiag() {
+  try {
+    const res = await api.action<{ text: string }>('export_diag')
+    await navigator.clipboard.writeText(res.text)
+    tell('已复制脱敏排障报告')
+  } catch (e) {
+    tell(e)
+  }
+}
+async function saveServer() {
+  await save({
+    serverIp: serverIp.value.trim(),
+    serverPort: Number(serverPort.value) || 61440,
+  })
+}
+async function resetServer() {
+  serverIp.value = ''
+  serverPort.value = 61440
+  await save({ serverIp: '', serverPort: 61440 })
+}
+async function importText(raw: string) {
+  try {
+    const res = await api.importPortal(raw)
+    const parts: string[] = []
+    if (res.balanceCents != null) parts.push('余额 ¥ ' + (res.balanceCents / 100).toFixed(2))
+    if (res.registeredMac) parts.push('MAC ' + res.registeredMac)
+    tell('已导入：' + parts.join(' · '))
+    portalPaste.value = ''
+    showCalibrate.value = false
+    await sync()
+  } catch (e) {
+    tell(e)
+  }
+}
+async function importFromClipboard() {
+  try {
+    const text = await navigator.clipboard.readText()
+    if (!text.trim()) {
+      showCalibrate.value = true
+      tell('剪贴板为空，请先在营业厅「信息」页复制')
+      return
+    }
+    await importText(text)
+  } catch {
+    showCalibrate.value = true
+    tell('请直接粘贴到下方输入框')
+  }
+}
+async function submitCalibration() {
+  const bal = calBalance.value.trim()
+  const mac = calMac.value.trim()
+  const balanceNum = bal === '' ? null : Number(bal)
+  if (bal !== '' && !Number.isFinite(balanceNum)) {
+    tell('请输入有效的余额数字')
+    return
+  }
+  if (balanceNum == null && mac === '') {
+    tell('请至少填写余额或登记 MAC')
+    return
+  }
+  await run(() => api.saveBilling(balanceNum, mac === '' ? null : mac, false), '已保存校准')
+  calBalance.value = ''
+  calMac.value = ''
+  showCalibrate.value = false
+}
+const clearBilling = () => run(() => api.saveBilling(null, null, true), '已清除本地校准')
 async function refreshHistory() {
   try {
     history.value = await api.action<Report>('history')
@@ -352,7 +480,7 @@ async function copy() {
   ].join('\n')
   try {
     await navigator.clipboard.writeText(text)
-    tell('已复制分享版，已省略地址、网卡名与进程信息')
+    tell('已复制脱敏分享版')
   } catch {
     tell('复制失败，请允许剪贴板访问')
   }
@@ -367,9 +495,17 @@ async function confirmAction() {
     await run(() => api.action('clear'), '历史已清空')
     await refreshHistory()
   } else {
-    await run(() => api.action('forget'), '已清除本版保存的账号')
+    await run(() => api.action('forget'), '已清除已保存账号')
     user.value = ''
     password.value = ''
+  }
+}
+function openPreLogin(target: 'diagnose' | 'settings') {
+  preLoginView.value = target
+  if (target === 'diagnose') void diagnose()
+  if (target === 'settings') {
+    serverIp.value = prefs.value?.serverIp ?? ''
+    serverPort.value = prefs.value?.serverPort ?? 61440
   }
 }
 const main = ref<HTMLElement>()
@@ -381,18 +517,29 @@ watch(page, async (next) => {
   main.value?.scrollTo({ top: 0 })
   if (next === 'history') await refreshHistory()
   if (next === 'diagnose') await diagnose()
-  if (next === 'account') reminder.value = prefs.value?.reminder ?? ''
+  if (next === 'account') {
+    reminder.value = prefs.value?.reminder ?? ''
+    quotaGb.value = prefs.value?.quotaGb ?? 0
+    if (billing.value?.syncedBalanceCents != null) {
+      calBalance.value = (billing.value.syncedBalanceCents / 100).toFixed(2)
+    }
+    calMac.value = billing.value?.registeredMac ?? ''
+  }
+  if (next === 'settings') {
+    serverIp.value = prefs.value?.serverIp ?? ''
+    serverPort.value = prefs.value?.serverPort ?? 61440
+  }
 })
 watch(
   () => state.value?.historyRevision,
   () => {
-    if (page.value === 'history') void refreshHistory()
+    if (showDashboard.value && page.value === 'history') void refreshHistory()
   },
 )
 watch(
   () => state.value?.status,
   () => {
-    if (page.value === 'diagnose') void diagnose()
+    if (page.value === 'diagnose' || preLoginView.value === 'diagnose') void diagnose()
   },
 )
 watch(dark, (d) => (document.documentElement.style.colorScheme = d ? 'dark' : 'light'), {
@@ -405,20 +552,14 @@ onMounted(async () => {
   media.addEventListener('change', updateTheme)
   tick = window.setInterval(() => (now.value = Math.floor(Date.now() / 1000)), 1000)
   try {
-    const win = api.window()
-    maximized.value = await win.isMaximized()
-    offResize = await win.onResized(async () => {
-      try {
-        maximized.value = await win.isMaximized()
-      } catch {}
-    })
-  } catch {}
-  try {
     off1 = await api.watch((s) => {
       state.value = s
     })
     off2 = await api.notices(tell)
     await sync()
+    if (state.value?.status === 'online') {
+      enteredMain.value = true
+    }
     if (window.__JLU_CHECK__ && state.value?.demo) {
       const h = await api.action<Report>('history')
       const diag = await api.action<Diagnosis>('doctor')
@@ -446,422 +587,261 @@ onUnmounted(() => {
   clearInterval(tick)
   off1?.()
   off2?.()
-  offResize?.()
   media.removeEventListener('change', updateTheme)
 })
 </script>
 
 <template>
   <div id="desktop" :data-accent="prefs?.accent" :class="{ dark, compact: prefs?.compact }">
-    <aside data-tauri-drag-region>
-      <div class="brand" data-tauri-drag-region>
-        <svg width="37" height="37" viewBox="0 0 40 40" aria-hidden="true">
-          <rect width="40" height="40" rx="12" fill="var(--primary)" />
+    <header class="titlebar" data-tauri-drag-region @dblclick.self="dockRight">
+      <div class="tb-brand" data-tauri-drag-region>
+        <svg width="20" height="20" viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="11" fill="var(--primary)" />
           <path
             d="M12 12h14v9.5a7.5 7.5 0 0 1-15 0"
             stroke="#fff"
-            stroke-width="4.1"
+            stroke-width="4.2"
             fill="none"
             stroke-linecap="round"
           />
           <path d="M14 17h6" stroke="#8ef4ef" stroke-width="3.2" stroke-linecap="round" />
-          <circle cx="31" cy="8" r="2.5" fill="#71eadb" />
         </svg>
-        <div><b>吉连</b><small>JLU Connect</small></div>
+        <span>吉连</span>
+        <span v-if="state?.demo" class="tb-pill">演示</span>
       </div>
-      <nav aria-label="主导航">
+      <div class="tb-controls">
         <button
-          v-for="v in views"
-          :key="v.id"
-          :class="{ selected: page === v.id }"
-          @click="page = v.id"
-          :aria-current="page === v.id ? 'page' : undefined"
+          v-if="prefs"
+          :title="dark ? '切换到浅色' : '切换到深色'"
+          @click="toggleTheme"
         >
-          <component :is="v.icon" :size="18" />{{ v.name
-          }}<span v-if="v.id === 'account' && state?.reminderDue" class="due-dot" />
+          <Sun v-if="dark" :size="14" /><Moon v-else :size="14" />
         </button>
-      </nav>
-      <div class="sidebar-bottom">
-        <button v-if="state && !state.demo" class="try" @click="demo">
-          <FlaskConical :size="15" />离线演示<ArrowRight :size="14" />
+        <button title="最小化" @click="api.window().minimize()"><Minus :size="14" /></button>
+        <button title="关闭到托盘" class="close" @click="api.window().close()">
+          <X :size="15" />
         </button>
-        <div class="sidebar-session">
-          <span class="lamp" :class="{ ok: online }" />{{ state?.demo ? '演示会话' : statusName
-          }}<span>v0.5.0</span>
-        </div>
       </div>
-    </aside>
-    <section class="body">
-      <div class="titlebar" data-tauri-drag-region @dblclick.self="api.window().toggleMaximize()">
-        <span v-if="state?.demo" class="tag demo"><FlaskConical :size="13" />离线演示 · 模拟数据</span>
-        <button title="最小化" @click="api.window().minimize()"><Minus :size="15" /></button>
-        <button :title="maximized ? '向下还原' : '最大化'" @click="api.window().toggleMaximize()">
-          <svg
-            v-if="maximized"
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.15"
-            aria-hidden="true"
+    </header>
+
+    <template v-if="state && prefs">
+      <main v-if="!showDashboard" ref="main" class="gate-main">
+        <div v-if="preLoginView === 'login'" class="login-gate">
+          <div class="gate-hero">
+            <Campus class="gate-campus" />
+            <div class="gate-logo-row">
+              <svg width="42" height="42" viewBox="0 0 40 40" aria-hidden="true">
+                <rect width="40" height="40" rx="12" fill="rgba(255,255,255,0.22)" />
+                <path
+                  d="M12 12h14v9.5a7.5 7.5 0 0 1-15 0"
+                  stroke="#fff"
+                  stroke-width="4.1"
+                  fill="none"
+                  stroke-linecap="round"
+                />
+                <path d="M14 17h6" stroke="#8ef4ef" stroke-width="3.2" stroke-linecap="round" />
+                <circle cx="31" cy="8" r="2.5" fill="#71eadb" />
+              </svg>
+              <div>
+                <h1>吉连 · JLU Connect</h1>
+                <p>吉林大学宿舍有线校园网</p>
+              </div>
+            </div>
+            <div class="gate-status-row">
+              <span class="signal" :class="{ on: active }"><span /></span>
+              <span>{{
+                state.legacyBusy ? '旧版吉连正在运行' : statusName + retryText
+              }}</span>
+            </div>
+          </div>
+
+          <div v-if="state.legacyBusy" class="banner">
+            <Info />请先从旧版托盘退出吉连以释放端口，或体验离线演示。
+          </div>
+          <div v-else-if="status !== 'offline' && state.message" class="banner">
+            <AlertCircle /><span>{{ state.message }}</span>
+          </div>
+          <div
+            v-if="state.failure === 'IpMismatch' || state.failure === 'MacMismatch'"
+            class="banner"
           >
-            <rect x="2" y="4" width="6.5" height="6.5" rx="0.8" />
-            <path d="M4 4V2.2a.7.7 0 0 1 .7-.7h5.1a.7.7 0 0 1 .7.7v5.1a.7.7 0 0 1-.7.7H8.5" />
-          </svg>
-          <Square v-else :size="12" />
-        </button>
-        <button title="关闭窗口并保留托盘" class="close" @click="api.window().close()">
-          <X :size="16" />
-        </button>
-      </div>
-      <main ref="main" v-if="state && prefs">
-        <div class="content">
-          <header class="row heading">
-            <h1>{{ views.find((v) => v.id === page)?.name }}</h1>
-            <Button
-              v-if="page === 'home'"
-              class="ml-auto"
-              variant="ghost"
-              size="sm"
-              @click="page = 'diagnose'"
-              ><Activity :size="16" />网络诊断<ChevronRight :size="14"
-            /></Button>
-            <div v-else-if="page === 'history'" class="actions">
-              <Button size="sm" variant="ghost" @click="prompt('clear')"
-                ><Trash2 :size="14" />清空</Button
-              ><Button size="sm" @click="refreshHistory"><RefreshCw :size="14" />刷新</Button>
+            <AlertCircle /><span>IP/MAC 与绑定不一致</span>
+            <button @click="portal">营业厅</button>
+          </div>
+
+          <section class="card gate-card">
+            <div v-if="state.legacyBusy" class="gate-stack">
+              <p class="caption explain">当前检测到旧版吉连仍在保活校园网。退出旧版后此处会自动显示登录框。</p>
+              <Button variant="primary" class="w-full" @click="demo">
+                <FlaskConical :size="15" />体验离线演示
+              </Button>
             </div>
-            <div v-else-if="page === 'diagnose'" class="actions">
-              <Button v-if="!state.demo" size="sm" variant="ghost" @click="openLogs"
-                ><FolderOpen :size="14" />日志目录</Button
-              ><Button :disabled="!report" size="sm" @click="copy"><Copy :size="14" />复制分享版</Button
-              ><Button size="sm" variant="primary" @click="diagnose"
-                ><RefreshCw :size="14" :class="{ spin: loadingDiag }" />重新检查</Button
+            <div v-else-if="state.demo && !previewForm" class="gate-stack">
+              <div class="gate-saved-box">
+                <div class="metric-icon blue"><FlaskConical :size="20" /></div>
+                <div>
+                  <b>演示账号</b>
+                  <p class="caption">本地模拟会话 · 不访问认证服务器</p>
+                </div>
+              </div>
+              <Button variant="primary" class="w-full gate-submit" :disabled="busy" @click="connect">
+                <PlugZap :size="16" />{{ active ? '取消连接' : '连接演示会话' }}
+              </Button>
+              <button class="text-link" type="button" @click="previewForm = true">
+                预览账号密码登录框
+              </button>
+            </div>
+            <div v-else-if="usingSaved && !state.demo && !previewForm" class="gate-stack">
+              <div class="gate-saved-box">
+                <div class="metric-icon blue"><CircleUserRound :size="22" /></div>
+                <div class="min-w-0 flex-1">
+                  <select
+                    v-if="savedAccounts.length > 1"
+                    class="saved-select w-full"
+                    aria-label="选择已保存账号"
+                    :value="state.activeAccountId"
+                    :disabled="busy || active"
+                    @change="selectAccount(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="acc in savedAccounts" :key="acc.id" :value="acc.id">
+                      {{ acc.label ? acc.label + ' · ' + acc.hint : acc.hint }}
+                    </option>
+                  </select>
+                  <template v-else>
+                    <b>{{ state.accountHint }}</b>
+                    <p class="caption">已从 Windows 凭据管理器读取</p>
+                  </template>
+                </div>
+              </div>
+              <Button variant="primary" class="w-full gate-submit" :disabled="busy" @click="connect">
+                <CirclePower v-if="active" :size="16" /><PlugZap v-else :size="16" />
+                {{ status === 'connecting' ? '正在连接…' : active ? '取消连接' : '连接校园网' }}
+              </Button>
+              <button
+                v-if="!active"
+                class="text-link"
+                type="button"
+                @click="switching = true"
               >
+                使用其他账号登录
+              </button>
             </div>
-          </header>
-          <div v-if="state.storageWarning" class="banner">
-            <AlertCircle />本地数据或凭据保存失败，请检查数据目录和系统凭据管理器。
-          </div>
-          <div v-if="state.reminderDue && page !== 'account'" class="banner">
-            <Bell />已到续费提醒日期，请核对套餐。<button @click="page = 'account'">查看账户</button>
-          </div>
-          <section v-if="page === 'home'" class="stack" data-view="home">
-            <div class="hero">
-              <Campus v-if="!prefs.compact" />
-              <div class="hero-text">
-                <div class="hero-cap"><EthernetPort :size="15" />吉林大学<span />有线校园网</div>
-                <h2>
-                  <span class="signal" :class="{ on: online }"><span /></span>{{ statusName }}
-                </h2>
-                <div class="duration" v-if="online">
-                  <Clock3 :size="15" />在线时长 <b>{{ elapsed }}</b>
-                </div>
-                <div class="hero-message" v-else>
-                  {{ state.legacyBusy ? '旧版吉连正在运行，已保护当前连接' : state.message + retryText }}
-                </div>
+            <form v-else class="gate-stack" @submit.prevent="connect">
+              <label class="gate-field">
+                <span>校园网账号</span>
+                <input
+                  v-model.trim="user"
+                  autocomplete="off"
+                  placeholder="吉大邮箱前缀"
+                  maxlength="36"
+                  required
+                />
+              </label>
+              <label class="gate-field">
+                <span>密码</span>
+                <span class="password">
+                  <input
+                    :type="reveal ? 'text' : 'password'"
+                    v-model="password"
+                    placeholder="输入校园网密码"
+                    autocomplete="off"
+                    required
+                  />
+                  <button
+                    type="button"
+                    :title="reveal ? '隐藏密码' : '显示密码'"
+                    @click="reveal = !reveal"
+                  >
+                    <EyeOff v-if="reveal" :size="16" /><Eye v-else :size="16" />
+                  </button>
+                </span>
+              </label>
+              <div class="gate-remember">
+                <label><input type="checkbox" v-model="remember" />记住密码</label>
+                <span>仅存于本机凭据管理器</span>
               </div>
               <Button
-                v-if="!logging && !state.legacyBusy"
-                class="hero-action"
-                variant="light"
-                :disabled="busy"
-                @click="connect"
+                :disabled="busy || (!state.demo && (!user || !password))"
+                variant="primary"
+                type="submit"
+                class="w-full gate-submit"
               >
-                <CirclePower :size="16" />{{ online ? '断开连接' : active ? '取消连接' : '连接校园网' }}
+                <PlugZap :size="16" />{{ state.demo ? '连接演示会话' : '连接校园网' }}
               </Button>
-              <Button v-else-if="state.legacyBusy" class="hero-action" variant="light" @click="demo"
-                ><FlaskConical :size="16" />体验离线演示</Button
+              <button
+                v-if="switching || previewForm"
+                class="text-link"
+                type="button"
+                @click="
+                  previewForm = false;
+                  cancelSwitch()
+                "
               >
-            </div>
-            <div v-if="state.legacyBusy" class="banner">
-              <Info />要使用 Rust 版登录，请先从旧版托盘退出吉连。离线演示可同时运行。
-            </div>
-            <form v-else-if="logging" class="card login-box" @submit.prevent="connect">
-              <div class="fields">
-                <label
-                  >校园网账号<input
-                    v-model.trim="user"
-                    autocomplete="off"
-                    placeholder="吉大邮箱前缀"
-                    maxlength="36"
-                    required
-                /></label>
-                <label
-                  >密码<span class="password"
-                    ><input
-                      :type="reveal ? 'text' : 'password'"
-                      v-model="password"
-                      placeholder="输入密码"
-                      autocomplete="off"
-                      required /><button
-                      type="button"
-                      :title="reveal ? '隐藏密码' : '显示密码'"
-                      @click="reveal = !reveal"
-                    >
-                      <EyeOff v-if="reveal" :size="17" /><Eye v-else :size="17" /></button></span
-                ></label>
-                <Button :disabled="busy || !user || !password" variant="primary" type="submit"
-                  ><PlugZap :size="16" />连接校园网</Button
-                >
-              </div>
-              <div class="remember">
-                <label><input type="checkbox" v-model="remember" />记住密码</label
-                ><span>仅保存到此 Windows 用户的凭据管理器</span
-                ><button
-                  v-if="switching"
-                  type="button"
-                  @click="cancelSwitch"
-                >
-                  取消切换
-                </button>
-              </div>
+                返回已保存账号
+              </button>
             </form>
-            <div v-else-if="!active && usingSaved && !state.demo" class="row saved">
-              <CircleUserRound :size="16" />{{ state.accountHint
-              }}<button @click="switching = true">切换账号</button>
-            </div>
-            <div class="metrics">
-              <article v-for="stat in stats" :key="stat.label" class="card metric">
-                <div class="metric-icon" :class="stat.tone">
-                  <component :is="stat.icon" :size="21" :stroke-width="2.2" />
-                </div>
-                <div>
-                  <div class="caption">{{ stat.label }}</div>
-                  <strong>{{ stat.value[0] }}</strong> <small>{{ stat.value[1] }}</small>
-                </div>
-              </article>
-            </div>
-            <article class="card speed-card">
-              <div class="row card-title">
-                <h3>实时网速</h3>
-                <span class="caption">最近 60 秒</span>
-                <div class="legend"><i />下载<i />上传</div>
-              </div>
-              <Plot
-                :x="axis"
-                :series="series"
-                :labels="['下载', '上传']"
-                :unit="speedUnit"
-                :dark="dark"
-                :accent="prefs.accent"
-              />
-            </article>
-            <button class="card connection row" @click="page = 'settings'">
-              <Cable :size="19" /><strong>{{ selected?.name || '未选择网卡' }}</strong
-              ><span>{{ link }}</span
-              ><span class="addr">{{ selected?.ip ?? '等待 IPv4 地址' }}</span
-              ><span
-                class="ipv6-pill"
-                :class="{ on: !!selected?.ipv6 }"
-                :title="selected?.ipv6 || '未分配全局 IPv6 地址'"
-                >{{ selected?.ipv6 ? 'IPv6' : '无 IPv6' }}</span
-              ><span class="ml-auto">网卡设置</span><ChevronRight :size="15" />
-            </button>
-            <div v-if="state.demo" class="row demo-control">
-              <span>模拟会话不会访问认证服务器</span
-              ><button :disabled="!online" @click="simulate('timeout')">模拟超时</button
-              ><button :disabled="!online" @click="simulate('kick')">模拟顶号</button>
-            </div>
           </section>
-          <section v-else-if="page === 'history'" class="stack" data-view="history">
-            <p class="caption">
-              {{
-                state.demo
-                  ? '演示数据仅保留至本次退出'
-                  : '流量按当前有线网卡收发量统计，实际计费以学校为准'
-              }}
-            </p>
-            <div class="metrics">
-              <article v-for="item in sums" :key="item[0]" class="card sum">
-                <div class="caption">{{ item[0] }}</div>
-                <strong>{{ amount(item[1]) }}</strong>
-              </article>
-            </div>
-            <article class="card pad">
-              <div class="row card-title">
-                <h3>近 24 小时连接质量</h3>
-                <span class="caption ml-auto">{{
-                  q.n ? q.n + ' 次心跳 · 超时 ' + q.missed + ' 次' : '等待心跳样本'
-                }}</span>
-              </div>
-              <div class="quality">
-                <div
-                  v-for="m in [
-                    ['平均延迟', q.mean],
-                    ['平均抖动', q.jitter],
-                    ['心跳超时率', q.rate],
-                  ]"
-                  :key="m[0]"
-                >
-                  <span class="caption">{{ m[0] }}</span
-                  ><b>{{ m[1] }}</b>
-                </div>
-              </div>
-              <div class="bars">
-                <span
-                  v-for="(s, i) in slots"
-                  :key="i"
-                  :class="{ missed: s.missed > 0, empty: !s.received && !s.missed }"
-                  :style="{
-                    height: !s.received
-                      ? '5px'
-                      : 8 +
-                        (s.totalMs /
-                          s.received /
-                          Math.max(1, ...slots.map((k) => (k.received ? k.totalMs / k.received : 0)))) *
-                          46 +
-                        'px',
-                  }"
-                  :title="
-                    24 -
-                    i +
-                    ' 小时前起 · ' +
-                    s.received +
-                    ' 次成功 · ' +
-                    s.missed +
-                    ' 次超时' +
-                    (s.received ? ' · ' + (s.totalMs / s.received).toFixed(1) + ' ms' : '')
-                  "
-                ></span>
-              </div>
-              <div class="row spread sub">
-                <span>24 小时前</span><span>每小时平均延迟 · 橙色代表有超时</span><span>现在</span>
-              </div>
-            </article>
-            <article class="card pad">
-              <div class="row card-title">
-                <h3>近 7 日流量</h3>
-                <div class="legend"><i />下载<i />上传</div>
-              </div>
-              <Plot
-                v-if="daily.length"
-                :x="daily.map((d) => d.date.slice(5))"
-                :series="dailySeries"
-                :labels="['下载', '上传']"
-                :unit="dailyUnit"
-                bar
-                :dark="dark"
-                :accent="prefs.accent"
-              />
-            </article>
-            <article class="card pad">
-              <h3>连接事件</h3>
-              <p class="caption" v-if="recovery">{{ recovery }}</p>
-              <p class="caption empty-state" v-if="!history?.events.length">暂无连接记录</p>
-              <div v-for="(e, i) in history?.events" :key="i" class="event-row">
-                <time>{{ formatTime(e.at) }}</time
-                ><b :class="e.kind">{{ names[e.kind] || e.kind }}</b
-                ><span>{{ e.detail }}</span>
-              </div>
-            </article>
-          </section>
-          <section v-else-if="page === 'diagnose'" class="stack" data-view="diagnose">
+
+          <button class="card gate-nic" @click="openPreLogin('settings')">
+            <EthernetPort :size="16" />
+            <strong>{{ selected?.name || '未识别有线网卡' }}</strong>
+            <span class="dot-sep">·</span>
+            <span>{{ link }}</span>
+            <span
+              class="ipv6-pill ml-auto"
+              :class="{ on: !!selected?.ipv6 }"
+              >{{ selected?.ipv6 ? 'IPv6' : 'IPv4' }}</span
+            >
+            <ChevronRight :size="14" />
+          </button>
+
+          <footer class="gate-footer">
+            <button @click="openPreLogin('diagnose')"><Activity :size="13" />诊断</button>
+            <button @click="openPreLogin('settings')"><Settings2 :size="13" />设置</button>
+            <button v-if="!state.demo" @click="demo"><FlaskConical :size="13" />演示</button>
+            <span class="ml-auto">v0.7.0</span>
+          </footer>
+        </div>
+
+        <div v-else class="content">
+          <div class="subview-head">
+            <Button size="sm" variant="ghost" @click="preLoginView = 'login'">
+              <ArrowLeft :size="14" />返回登录
+            </Button>
+            <h2>{{ preLoginView === 'diagnose' ? '网络诊断' : '偏好设置' }}</h2>
+          </div>
+
+          <section v-if="preLoginView === 'diagnose'" class="stack">
             <article class="card pad">
               <div class="row diagnose-top">
-                <div class="metric-icon blue"><ShieldCheck :size="22" /></div>
+                <div class="metric-icon blue"><ShieldCheck :size="20" /></div>
                 <div>
                   <h3>本地连接检查</h3>
-                  <p class="caption">检查网卡、路由和认证端口。不会发起登录或修改网络配置。</p>
-                </div>
-                <b class="ml-auto"
-                  >{{ report?.checks.filter((c) => c.ok).length || 0 }} /
-                  {{ report?.checks.length || 0 }} 项通过</b
-                >
-              </div>
-              <div class="check-row" v-for="check in report?.checks" :key="check.name">
-                <CircleCheck v-if="check.ok" :size="18" class="success" /><Info
-                  v-else-if="check.level === 'info'"
-                  :size="18"
-                  class="info-icon"
-                /><CircleAlert v-else class="warn" :size="18" />
-                <b>{{ check.name }}</b><span>{{ check.hint }}</span>
-              </div>
-              <div v-if="report?.portOwner" class="banner">
-                <Info />端口占用程序为 {{ report.portOwner }}
-              </div>
-              <div v-if="report?.proxyServer" class="banner">
-                <Info />系统代理已指向 {{ report.proxyServer }}（分享版已隐藏）
-              </div>
-            </article>
-            <p class="caption">
-              分享版只包含检查项、结果和通用建议。网卡名称、地址、进程名和 PID 仅在本机显示。
-            </p>
-          </section>
-          <section v-else-if="page === 'account'" class="stack" data-view="account">
-            <article class="card pad">
-              <div class="row account">
-                <div class="metric-icon blue"><CircleUserRound :size="25" /></div>
-                <div>
-                  <h3>
-                    {{
-                      state.demo ? '演示账号' : state.sessionHint || state.accountHint || '尚未保存账号'
-                    }}
-                  </h3>
                   <p class="caption">
-                    {{
-                      state.demo
-                        ? '演示模式使用虚构网络和内存数据库'
-                        : state.accountHint
-                          ? '本版已在 Windows 凭据管理器中保存 ' + state.accountHint
-                          : '在首页登录时可以选择记住密码'
-                    }}
+                    {{ report?.checks.filter((c) => c.ok).length || 0 }} /
+                    {{ report?.checks.length || 0 }} 项通过
                   </p>
                 </div>
-                <Button
-                  v-if="!state.demo && state.accountHint"
-                  class="ml-auto"
-                  variant="danger"
-                  size="sm"
-                  :disabled="active"
-                  @click="prompt('forget')"
-                  >清除账号</Button
-                >
-                <Button v-else-if="!active" class="ml-auto" size="sm" @click="page = 'home'"
-                  >前往登录</Button
-                >
+                <Button class="ml-auto" size="sm" variant="primary" @click="diagnose">
+                  <RefreshCw :size="13" :class="{ spin: loadingDiag }" />重测
+                </Button>
               </div>
-            </article>
-            <article class="card pad">
-              <div class="row card-title">
-                <Bell :size="18" />
-                <h3>续费提醒</h3>
+              <div class="check-row" v-for="check in report?.checks" :key="check.name">
+                <CircleCheck v-if="check.ok" :size="16" class="success" />
+                <Info v-else-if="check.level === 'info'" :size="16" class="info-icon" />
+                <CircleAlert v-else :size="16" class="warn" />
+                <div class="check-copy">
+                  <b>{{ check.name }}</b>
+                  <span>{{ check.hint }}</span>
+                </div>
               </div>
-              <p class="caption explain">
-                手动填写提醒日期。到期后将在窗口和托盘中提醒，缴费后请更改或取消提醒。
-              </p>
-              <div class="row date quick-dates">
-                <input type="date" v-model="reminder" /><Button
-                  size="sm"
-                  variant="ghost"
-                  @click="pickEndOfMonth"
-                  >本月底</Button
-                ><Button size="sm" variant="ghost" @click="pickPlus30">+30 天</Button><Button
-                  variant="primary"
-                  @click="save({ reminder })"
-                  :disabled="!reminder || busy"
-                  >保存提醒</Button
-                ><Button
-                  v-if="prefs.reminder"
-                  @click="clearReminder"
-                  >取消提醒</Button
-                >
-              </div>
-              <p v-if="prefs.reminder" class="caption explain">提醒日期 {{ prefs.reminder }}</p>
-            </article>
-            <article class="card pad row">
-              <div>
-                <h3>吉林大学校园网自助营业厅</h3>
-                <p class="caption explain">前往 ip.jlu.edu.cn 核对余额、套餐和网卡绑定</p>
-              </div>
-              <Button class="ml-auto" @click="portal">打开营业厅<ExternalLink :size="15" /></Button>
             </article>
           </section>
-          <section v-else class="stack settings" data-view="settings">
+
+          <section v-else class="stack settings">
             <article class="card pad">
               <div class="row card-title">
-                <EthernetPort :size="18" />
+                <EthernetPort :size="17" />
                 <h3>有线网卡</h3>
               </div>
               <select
@@ -870,26 +850,46 @@ onUnmounted(() => {
                 :disabled="active || busy || state.demo"
                 @change="save({ adapterId: ($event.target as HTMLSelectElement).value })"
               >
-                <option value="">自动选择可用的物理有线网卡</option>
+                <option value="">自动选择物理有线网卡</option>
                 <option v-if="prefs.adapterId && !selected" :value="prefs.adapterId">
                   原绑定网卡暂不可用
                 </option>
                 <option v-for="a in state.adapters" :key="a.id" :value="a.id">
-                  {{ a.name }} · {{ a.ip || '未分配地址' }}
+                  {{ a.name }} · {{ a.ip || '无地址' }}
                 </option>
               </select>
-              <p class="caption">
-                {{
-                  active
-                    ? '断开会话后可以切换网卡'
-                    : '按网卡 GUID 记忆选择。绑定网卡缺失时，不会自动切换。'
-                }}
-              </p>
+            </article>
+            <article class="card pad">
+              <h3>高级 · 认证服务器</h3>
+              <div class="server-grid">
+                <label class="caption">
+                  服务器 IPv4
+                  <input
+                    v-model.trim="serverIp"
+                    placeholder="10.100.61.3"
+                    :disabled="active || busy || state.demo"
+                  />
+                </label>
+                <label class="caption">
+                  UDP 端口
+                  <input
+                    type="number"
+                    min="1"
+                    max="65535"
+                    v-model.number="serverPort"
+                    :disabled="active || busy || state.demo"
+                  />
+                </label>
+              </div>
+              <div class="row date quick-dates">
+                <Button size="sm" variant="primary" :disabled="active || busy || state.demo" @click="saveServer">保存</Button>
+                <Button size="sm" variant="ghost" :disabled="active || busy || state.demo" @click="resetServer">恢复默认</Button>
+              </div>
             </article>
             <article class="card pad">
               <h3>外观</h3>
               <div class="setting">
-                <span>应用主题</span>
+                <span>主题模式</span>
                 <div class="segmented">
                   <button
                     v-for="t in themeModes"
@@ -897,7 +897,7 @@ onUnmounted(() => {
                     :class="{ picked: prefs.theme === t.key }"
                     @click="save({ theme: t.key })"
                   >
-                    <component :is="t.icon" :size="14" />{{ t.label }}
+                    <component :is="t.icon" :size="13" />{{ t.label }}
                   </button>
                 </div>
               </div>
@@ -912,46 +912,640 @@ onUnmounted(() => {
                     :style="{ background: a.color }"
                     @click="save({ accent: a.key })"
                   >
-                    <Check v-if="prefs.accent === a.key" :size="15" />
+                    <Check v-if="prefs.accent === a.key" :size="14" />
                   </button>
                 </div>
               </div>
             </article>
-            <article class="card pad">
-              <h3>连接与托盘</h3>
-              <div v-for="t in toggles" :key="t.key" class="setting">
-                <div>
-                  <span>{{ t.name }}</span>
-                  <p class="caption">{{ t.desc }}</p>
-                </div>
-                <Toggle
-                  :label="t.name"
-                  :value="prefs[t.key]"
-                  :disabled="
-                    busy ||
-                    (state.demo && ['startAtLogin', 'hotkey', 'autoLogin'].includes(t.key)) ||
-                    (t.key === 'autoLogin' && !state.accountHint)
-                  "
-                  @change="(v) => save({ [t.key]: v })"
-                />
-              </div>
-            </article>
-            <article class="card pad row">
-              <div>
-                <h3>吉连 · JLU Connect 0.5.0</h3>
-                <p class="caption explain">
-                  Rust · Tauri 2 · Vue 3　|　关闭窗口会回到托盘。要结束会话，请右键托盘图标选择退出。
-                </p>
-              </div>
-              <Button v-if="!state.demo" class="ml-auto" size="sm" @click="openLogs"
-                ><FolderOpen :size="14" />打开日志目录</Button
-              >
-            </article>
           </section>
         </div>
       </main>
-      <div v-else class="startup">{{ loadError || '正在读取会话…' }}</div>
-    </section>
+
+      <template v-else>
+        <main ref="main" class="dash-main">
+          <div class="content">
+            <div v-if="state.storageWarning" class="banner">
+              <AlertCircle /><span>本地数据或凭据保存失败，请检查目录权限。</span>
+            </div>
+            <div v-if="state.reminderDue && page !== 'account'" class="banner">
+              <Bell /><span>已到续费提醒日期</span>
+              <button @click="page = 'account'">查看</button>
+            </div>
+            <div v-if="state.quotaDue && page !== 'history'" class="banner">
+              <AlertCircle /><span>本月流量已达 {{ prefs.quotaGb }} GB 预警</span>
+              <button @click="page = 'history'">查看</button>
+            </div>
+            <div
+              v-if="['zero', 'arrears'].includes(billing?.alert ?? '') && page !== 'account'"
+              class="banner"
+            >
+              <AlertCircle /><span>预计余额不足，请及时续费</span>
+              <button @click="page = 'account'">查看</button>
+            </div>
+            <div v-if="billing?.macMismatch && page !== 'account'" class="banner">
+              <AlertCircle /><span>有线 MAC 与营业厅登记不一致</span>
+              <button @click="portal">营业厅</button>
+            </div>
+
+            <section v-if="page === 'home'" class="stack" data-view="home">
+              <div class="hero">
+                <Campus v-if="!prefs.compact" />
+                <div class="hero-top">
+                  <div class="hero-state">
+                    <span class="signal" :class="{ on: online }"><span /></span>
+                    <div>
+                      <h2>{{ statusName }}</h2>
+                      <div class="duration" v-if="online">
+                        <Clock3 :size="12" /><span>{{ elapsed }}</span>
+                      </div>
+                      <div class="duration" v-else>{{ state.message + retryText }}</div>
+                    </div>
+                  </div>
+                  <Button
+                    class="hero-action"
+                    variant="light"
+                    size="sm"
+                    :disabled="busy"
+                    @click="connect"
+                  >
+                    <CirclePower :size="14" />{{ online ? '断开' : '取消' }}
+                  </Button>
+                </div>
+                <div class="hero-meta" @click="page = 'settings'">
+                  <EthernetPort :size="13" />
+                  <b>{{ selected?.name || '有线网卡' }}</b>
+                  <span>{{ link }}</span>
+                  <span class="hero-ip">{{ selected?.ip ?? '等待 IPv4' }}</span>
+                  <span class="hero-v6" :class="{ on: !!selected?.ipv6 }">{{
+                    selected?.ipv6 ? 'IPv6' : 'IPv4'
+                  }}</span>
+                </div>
+              </div>
+
+              <div class="metrics-3">
+                <article v-for="stat in stats" :key="stat.label" class="card kpi">
+                  <div class="kpi-head">
+                    <component :is="stat.icon" :size="13" :class="stat.tone" />
+                    <span>{{ stat.label.slice(0, 2) }}</span>
+                  </div>
+                  <div class="kpi-val">
+                    <strong>{{ stat.value[0] }}</strong>
+                    <small>{{ stat.value[1] }}</small>
+                  </div>
+                </article>
+              </div>
+
+              <article class="card speed-card">
+                <div class="row card-title">
+                  <h3>实时网速</h3>
+                  <span class="caption">60s</span>
+                  <div class="legend"><i />下载<i />上传</div>
+                </div>
+                <Plot
+                  :x="axis"
+                  :series="series"
+                  :labels="['下载', '上传']"
+                  :unit="speedUnit"
+                  :dark="dark"
+                  :accent="prefs.accent"
+                />
+              </article>
+
+              <div class="glance-grid">
+                <button class="card glance" @click="page = 'history'">
+                  <span class="caption">{{ gwUsage ? '校方已用流量' : '本月累计' }}</span>
+                  <strong>{{
+                    gwUsage ? amount(gwUsage.usedFlowKb * 1024) : amount(monthBadgeBytes)
+                  }}</strong>
+                  <span class="sub">{{
+                    gwUsage ? formatMinutes(gwUsage.usedMinutes) : '查看历史曲线 →'
+                  }}</span>
+                </button>
+                <button class="card glance" @click="page = 'account'">
+                  <div class="row">
+                    <span class="caption">估算余额</span>
+                    <span class="billing-badge" :class="alertBadge.cls">{{ alertBadge.text }}</span>
+                  </div>
+                  <strong>{{ balanceLabel }}</strong>
+                  <span class="sub">{{
+                    billing?.paidThrough ? '可用至 ' + billing.paidThrough : '导入营业厅余额 →'
+                  }}</span>
+                </button>
+              </div>
+
+              <div v-if="state.demo" class="row demo-control">
+                <span>离线模拟</span>
+                <button :disabled="!online" @click="simulate('timeout')">模拟超时</button>
+                <button :disabled="!online" @click="simulate('kick')">模拟顶号</button>
+              </div>
+            </section>
+
+            <section v-else-if="page === 'history'" class="stack" data-view="history">
+              <div class="page-head">
+                <h1>流量与历史</h1>
+                <div class="actions">
+                  <Button size="sm" variant="ghost" @click="prompt('clear')"
+                    ><Trash2 :size="13" />清空</Button
+                  >
+                  <Button size="sm" @click="refreshHistory"><RefreshCw :size="13" />刷新</Button>
+                </div>
+              </div>
+              <div class="metrics-2">
+                <article class="card sum">
+                  <div class="caption">本次运行</div>
+                  <strong>{{ amount((state.rx ?? 0) + (state.tx ?? 0)) }}</strong>
+                </article>
+                <article class="card sum">
+                  <div class="caption">今日流量</div>
+                  <strong>{{ amount((daily.at(-1)?.rx ?? 0) + (daily.at(-1)?.tx ?? 0)) }}</strong>
+                  <div class="sub">在线 {{ duration(history?.todayOnlineSecs ?? 0) }}</div>
+                </article>
+                <article class="card sum">
+                  <div class="caption">近 7 日</div>
+                  <strong>{{ amount(daily.reduce((v, d) => v + d.rx + d.tx, 0)) }}</strong>
+                  <div class="sub">
+                    掉线 {{ history?.weekDrops ?? 0 }} 次
+                  </div>
+                </article>
+                <article class="card sum">
+                  <div class="caption">本月累计</div>
+                  <strong>{{ amount(monthTotal) }}</strong>
+                  <template v-if="(prefs.quotaGb ?? 0) > 0">
+                    <div class="quota-bar">
+                      <span
+                        class="quota-fill"
+                        :class="{ over: state.quotaDue }"
+                        :style="{ width: quotaPercent + '%' }"
+                      />
+                    </div>
+                    <div class="sub">预警 {{ prefs.quotaGb }} GB</div>
+                  </template>
+                  <div v-else class="sub">在线 {{ duration(history?.monthOnlineSecs ?? 0) }}</div>
+                </article>
+              </div>
+              <article class="card pad">
+                <div class="row card-title">
+                  <h3>近 24h 连接质量</h3>
+                  <span class="caption ml-auto">{{ q.n ? q.n + ' 次' : '等待样本' }}</span>
+                </div>
+                <div class="quality">
+                  <div
+                    v-for="m in [
+                      ['平均延迟', q.mean],
+                      ['平均抖动', q.jitter],
+                      ['超时率', q.rate],
+                    ]"
+                    :key="m[0]"
+                  >
+                    <span class="caption">{{ m[0] }}</span>
+                    <b>{{ m[1] }}</b>
+                  </div>
+                </div>
+                <div class="bars">
+                  <span
+                    v-for="(s, i) in slots"
+                    :key="i"
+                    :class="{ missed: s.missed > 0, empty: !s.received && !s.missed }"
+                    :style="{
+                      height: !s.received
+                        ? '5px'
+                        : 8 +
+                          (s.totalMs /
+                            s.received /
+                            Math.max(1, ...slots.map((k) => (k.received ? k.totalMs / k.received : 0)))) *
+                            40 +
+                          'px',
+                    }"
+                    :title="
+                      24 -
+                      i +
+                      ' 小时前 · 成功 ' +
+                      s.received +
+                      ' · 超时 ' +
+                      s.missed
+                    "
+                  ></span>
+                </div>
+                <div class="row spread sub">
+                  <span>24h 前</span><span>橙色表示有超时</span><span>现在</span>
+                </div>
+              </article>
+              <article class="card pad">
+                <div class="row card-title">
+                  <h3>近 7 日流量</h3>
+                  <div class="legend"><i />下载<i />上传</div>
+                </div>
+                <Plot
+                  v-if="daily.length"
+                  :x="daily.map((d) => d.date.slice(5))"
+                  :series="dailySeries"
+                  :labels="['下载', '上传']"
+                  :unit="dailyUnit"
+                  bar
+                  :dark="dark"
+                  :accent="prefs.accent"
+                />
+              </article>
+              <article class="card pad">
+                <h3>连接事件</h3>
+                <p class="caption" v-if="recovery">{{ recovery }}</p>
+                <p class="caption empty-state" v-if="!history?.events.length">暂无连接记录</p>
+                <div v-for="(e, i) in history?.events" :key="i" class="event-row">
+                  <div class="row spread">
+                    <b :class="e.kind">{{ names[e.kind] || e.kind }}</b>
+                    <time>{{ formatTime(e.at) }}</time>
+                  </div>
+                  <span>{{ e.detail }}</span>
+                </div>
+              </article>
+            </section>
+
+            <section v-else-if="page === 'diagnose'" class="stack" data-view="diagnose">
+              <div class="page-head">
+                <h1>网络诊断</h1>
+                <Button size="sm" variant="primary" @click="diagnose"
+                  ><RefreshCw :size="13" :class="{ spin: loadingDiag }" />重测</Button
+                >
+              </div>
+              <div class="row quick-dates">
+                <Button size="sm" @click="exportDiag"><Copy :size="13" />排障包</Button>
+                <Button :disabled="!report" size="sm" @click="copy"><Copy :size="13" />分享版</Button>
+                <Button v-if="!state.demo" size="sm" variant="ghost" @click="openLogs"
+                  ><FolderOpen :size="13" />日志目录</Button
+                >
+              </div>
+              <article class="card pad">
+                <div class="row diagnose-top">
+                  <div class="metric-icon blue"><ShieldCheck :size="20" /></div>
+                  <div>
+                    <h3>本地与外网检查</h3>
+                    <p class="caption">不会修改系统配置</p>
+                  </div>
+                  <b class="ml-auto"
+                    >{{ report?.checks.filter((c) => c.ok).length || 0 }}/{{
+                      report?.checks.length || 0
+                    }}</b
+                  >
+                </div>
+                <div class="check-row" v-for="check in report?.checks" :key="check.name">
+                  <CircleCheck v-if="check.ok" :size="16" class="success" />
+                  <Info v-else-if="check.level === 'info'" :size="16" class="info-icon" />
+                  <CircleAlert v-else :size="16" class="warn" />
+                  <div class="check-copy">
+                    <b>{{ check.name }}</b>
+                    <span>{{ check.hint }}</span>
+                  </div>
+                </div>
+                <div v-if="report?.portOwner" class="banner" style="margin-top: 10px">
+                  <Info /><span>端口占用：{{ report.portOwner }}</span>
+                </div>
+                <div v-if="report?.proxyServer" class="banner" style="margin-top: 10px">
+                  <Info /><span>系统代理：{{ report.proxyServer }}</span>
+                </div>
+              </article>
+            </section>
+
+            <section v-else-if="page === 'account'" class="stack" data-view="account">
+              <div class="page-head">
+                <h1>账户管理</h1>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  :disabled="busy || !online"
+                  @click="refreshGateway"
+                  ><RefreshCw :size="13" />刷新</Button
+                >
+              </div>
+              <article class="card pad">
+                <div class="billing-hero-row">
+                  <div>
+                    <div class="row">
+                      <span class="caption">{{
+                        gwUsage?.gatewayBalanceCents != null ? '网关实时余额' : '估算余额'
+                      }}</span>
+                      <span class="billing-badge" :class="alertBadge.cls">{{ alertBadge.text }}</span>
+                    </div>
+                    <strong class="billing-big">{{ balanceLabel }}</strong>
+                    <div class="sub">
+                      {{
+                        billing?.paidThrough
+                          ? '预计可用至 ' + billing.paidThrough + '（剩 ' + billing.remainingMonths + ' 月）'
+                          : '同步营业厅后按 20 元/月（2/7 月免费）推算'
+                      }}
+                    </div>
+                  </div>
+                </div>
+                <div class="billing-grid-2">
+                  <div class="billing-cell">
+                    <span class="caption">校方已用流量</span>
+                    <strong>{{ gwUsage ? amount(gwUsage.usedFlowKb * 1024) : '—' }}</strong>
+                  </div>
+                  <div class="billing-cell">
+                    <span class="caption">校方已用时长</span>
+                    <strong>{{ gwUsage ? formatMinutes(gwUsage.usedMinutes) : '—' }}</strong>
+                  </div>
+                </div>
+                <div v-if="billing?.registeredMac" class="mac-check-row">
+                  <span>登记 MAC：<code>{{ billing.registeredMac }}</code></span>
+                  <span class="billing-badge" :class="billing.macMismatch ? 'warn' : 'ok'">{{
+                    billing.macMismatch ? '不一致' : '已匹配'
+                  }}</span>
+                </div>
+                <div class="row date quick-dates">
+                  <Button size="sm" @click="portal">1. 营业厅<ExternalLink :size="12" /></Button>
+                  <Button size="sm" variant="primary" :disabled="busy" @click="importFromClipboard"
+                    >2. 剪贴板导入</Button
+                  >
+                  <Button size="sm" variant="ghost" @click="showCalibrate = !showCalibrate">{{
+                    showCalibrate ? '收起' : '校准'
+                  }}</Button>
+                </div>
+                <div v-if="showCalibrate" class="calibrate-box">
+                  <textarea
+                    v-model="portalPaste"
+                    class="portal-paste"
+                    rows="3"
+                    placeholder="在营业厅「信息」页按 Ctrl+A、Ctrl+C 复制并粘贴到此处"
+                  />
+                  <div class="row date">
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      :disabled="busy || !portalPaste.trim()"
+                      @click="importText(portalPaste)"
+                      >识别导入</Button
+                    >
+                  </div>
+                  <div class="server-grid">
+                    <label class="caption">
+                      余额（元）
+                      <input v-model="calBalance" type="number" step="0.01" placeholder="60.00" />
+                    </label>
+                    <label class="caption">
+                      登记 MAC
+                      <input v-model="calMac" placeholder="AA:BB:CC:DD:EE:FF" />
+                    </label>
+                  </div>
+                  <div class="row date quick-dates">
+                    <Button size="sm" variant="primary" :disabled="busy" @click="submitCalibration"
+                      >保存校准</Button
+                    >
+                    <Button
+                      v-if="billing?.syncedBalanceCents != null || billing?.registeredMac"
+                      size="sm"
+                      variant="ghost"
+                      :disabled="busy"
+                      @click="clearBilling"
+                      >清除</Button
+                    >
+                  </div>
+                </div>
+              </article>
+
+              <article class="card pad">
+                <div class="row card-title">
+                  <CircleUserRound :size="17" />
+                  <h3>{{ state.demo ? '演示账号' : '已保存账号' }}</h3>
+                  <Button
+                    v-if="!state.demo && state.accountHint"
+                    class="ml-auto"
+                    size="sm"
+                    variant="danger"
+                    :disabled="active"
+                    @click="prompt('forget')"
+                    >全部清除</Button
+                  >
+                </div>
+                <p class="caption explain">
+                  {{
+                    state.demo
+                      ? '演示模式不会保存真实凭据'
+                      : savedAccounts.length
+                        ? '本机凭据管理器已保存 ' + savedAccounts.length + ' 个账号'
+                        : '断开后可在登录框勾选记住密码'
+                  }}
+                </p>
+                <div v-if="!state.demo && savedAccounts.length" class="account-list">
+                  <div v-for="acc in savedAccounts" :key="acc.id" class="account-item">
+                    <b>{{ acc.label ? acc.label + ' · ' + acc.hint : acc.hint }}</b>
+                    <span v-if="acc.id === state.activeAccountId" class="ipv6-pill on">默认</span>
+                    <div class="actions">
+                      <Button
+                        v-if="acc.id !== state.activeAccountId"
+                        size="sm"
+                        variant="ghost"
+                        :disabled="busy"
+                        @click="selectAccount(acc.id)"
+                        >默认</Button
+                      >
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        :disabled="busy || (active && acc.id === state.activeAccountId)"
+                        @click="forgetOneAccount(acc.id)"
+                        >删</Button
+                      >
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="card pad">
+                <div class="row card-title">
+                  <ChartNoAxesCombined :size="17" />
+                  <h3>月流量预警</h3>
+                </div>
+                <div class="row date quick-dates">
+                  <input type="number" min="0" max="10000" v-model.number="quotaGb" style="width: 82px" />
+                  <span class="caption">GB</span>
+                  <Button size="sm" variant="ghost" @click="quotaGb = 0">关</Button>
+                  <Button size="sm" variant="ghost" @click="quotaGb = 50">50</Button>
+                  <Button size="sm" variant="ghost" @click="quotaGb = 100">100</Button>
+                  <Button size="sm" variant="primary" :disabled="busy" @click="save({ quotaGb: Number(quotaGb) || 0 })"
+                    >保存</Button
+                  >
+                </div>
+              </article>
+
+              <article class="card pad">
+                <div class="row card-title">
+                  <Bell :size="17" />
+                  <h3>续费提醒</h3>
+                </div>
+                <div class="row date quick-dates">
+                  <input type="date" v-model="reminder" style="width: 148px" />
+                  <Button size="sm" variant="ghost" @click="pickEndOfMonth">月底</Button>
+                  <Button size="sm" variant="ghost" @click="pickPlus30">+30天</Button>
+                  <Button size="sm" variant="primary" :disabled="!reminder || busy" @click="save({ reminder })"
+                    >保存</Button
+                  >
+                  <Button v-if="prefs.reminder" size="sm" variant="ghost" @click="clearReminder"
+                    >取消</Button
+                  >
+                </div>
+              </article>
+
+              <article class="card pad row quick-dates">
+                <Button size="sm" @click="portal">自助营业厅<ExternalLink :size="13" /></Button>
+                <Button size="sm" variant="ghost" @click="wifiPortal"
+                  >网页认证入口<ExternalLink :size="13"
+                /></Button>
+              </article>
+            </section>
+
+            <section v-else class="stack settings" data-view="settings">
+              <div class="page-head">
+                <h1>偏好设置</h1>
+              </div>
+              <article class="card pad">
+                <div class="row card-title">
+                  <EthernetPort :size="17" />
+                  <h3>有线网卡</h3>
+                </div>
+                <select
+                  aria-label="绑定网卡"
+                  :value="prefs.adapterId"
+                  :disabled="active || busy || state.demo"
+                  @change="save({ adapterId: ($event.target as HTMLSelectElement).value })"
+                >
+                  <option value="">自动选择物理有线网卡</option>
+                  <option v-if="prefs.adapterId && !selected" :value="prefs.adapterId">
+                    原绑定网卡暂不可用
+                  </option>
+                  <option v-for="a in state.adapters" :key="a.id" :value="a.id">
+                    {{ a.name }} · {{ a.ip || '无地址' }}
+                  </option>
+                </select>
+                <p class="caption">
+                  {{ active ? '断开会话后可切换网卡' : '按网卡 GUID 记忆选择' }}
+                </p>
+              </article>
+
+              <article class="card pad">
+                <h3>外观</h3>
+                <div class="setting">
+                  <span>应用主题</span>
+                  <div class="segmented">
+                    <button
+                      v-for="t in themeModes"
+                      :key="t.key"
+                      :class="{ picked: prefs.theme === t.key }"
+                      @click="save({ theme: t.key })"
+                    >
+                      <component :is="t.icon" :size="13" />{{ t.label }}
+                    </button>
+                  </div>
+                </div>
+                <div class="setting">
+                  <span>强调色</span>
+                  <div class="swatches">
+                    <button
+                      v-for="a in accents"
+                      :key="a.key"
+                      :title="a.label"
+                      :aria-label="a.label"
+                      :style="{ background: a.color }"
+                      @click="save({ accent: a.key })"
+                    >
+                      <Check v-if="prefs.accent === a.key" :size="14" />
+                    </button>
+                  </div>
+                </div>
+              </article>
+
+              <article class="card pad">
+                <h3>连接与托盘</h3>
+                <div v-for="t in toggles" :key="t.key" class="setting">
+                  <div class="setting-copy">
+                    <span>{{ t.name }}</span>
+                    <p class="caption">{{ t.desc }}</p>
+                  </div>
+                  <Toggle
+                    :label="t.name"
+                    :value="prefs[t.key]"
+                    :disabled="
+                      busy ||
+                      (state.demo && ['startAtLogin', 'hotkey', 'autoLogin'].includes(t.key)) ||
+                      (t.key === 'autoLogin' && !state.accountHint)
+                    "
+                    @change="(v) => save({ [t.key]: v })"
+                  />
+                </div>
+              </article>
+
+              <article class="card pad">
+                <h3>高级 · 认证服务器</h3>
+                <p class="caption explain">默认 10.100.61.3:61440，断开后可改。</p>
+                <div class="server-grid">
+                  <label class="caption">
+                    服务器 IPv4
+                    <input
+                      v-model.trim="serverIp"
+                      placeholder="10.100.61.3"
+                      :disabled="active || busy || state.demo"
+                    />
+                  </label>
+                  <label class="caption">
+                    UDP 端口
+                    <input
+                      type="number"
+                      min="1"
+                      max="65535"
+                      v-model.number="serverPort"
+                      :disabled="active || busy || state.demo"
+                    />
+                  </label>
+                </div>
+                <div class="row date quick-dates">
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    :disabled="active || busy || state.demo"
+                    @click="saveServer"
+                    >保存</Button
+                  >
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    :disabled="active || busy || state.demo"
+                    @click="resetServer"
+                    >恢复默认</Button
+                  >
+                </div>
+              </article>
+
+              <article class="card pad row">
+                <div>
+                  <h3>吉连 · v0.7.0</h3>
+                  <p class="caption">Rust · Tauri 2 · Vue 3</p>
+                </div>
+                <Button v-if="!state.demo" class="ml-auto" size="sm" @click="openLogs"
+                  ><FolderOpen :size="13" />日志</Button
+                >
+              </article>
+            </section>
+          </div>
+        </main>
+
+        <nav class="tabbar" aria-label="主导航">
+          <button
+            v-for="v in views"
+            :key="v.id"
+            :class="{ selected: page === v.id }"
+            @click="page = v.id"
+            :aria-current="page === v.id ? 'page' : undefined"
+          >
+            <span class="tab-icon">
+              <component :is="v.icon" :size="18" />
+              <i v-if="v.id === 'account' && accountAlertDot" class="due-dot" />
+            </span>
+            <span>{{ v.name }}</span>
+          </button>
+        </nav>
+      </template>
+    </template>
+    <div v-else class="startup">{{ loadError || '正在读取会话…' }}</div>
+
     <Transition
       ><div v-if="toast" class="toast" role="status">{{ toast }}</div></Transition
     >
@@ -960,8 +1554,8 @@ onUnmounted(() => {
       <p>
         {{
           pending === 'clear'
-            ? '流量、心跳质量和连接事件将被清空。此操作无法撤销。'
-            : '这会移除 Rust 版保存的凭据并关闭自动登录。'
+            ? '流量、心跳质量和连接事件将被清空，无法撤销。'
+            : '将移除本版保存的所有账号凭据并关闭自动登录。'
         }}
       </p>
       <div class="row justify-end">

@@ -32,7 +32,7 @@ function draw() {
   chart.setOption(
     {
       animation: false,
-      grid: { left: 7, right: 14, bottom: 5, top: 12, containLabel: true },
+      grid: { left: 4, right: 10, bottom: 4, top: 10, containLabel: true },
       tooltip: {
         trigger: 'axis',
         confine: true,

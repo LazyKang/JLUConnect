@@ -53,18 +53,134 @@ async fn login(
 async fn save(d: tauri::State<'_, Desktop>, prefs: Preferences) -> Result<Value, String> {
     d.controller.ask(Command::Save(prefs)).await
 }
+fn badge_icon(base: &tauri::image::Image<'_>, color: [u8; 4]) -> tauri::image::Image<'static> {
+    let w = base.width();
+    let h = base.height();
+    let mut rgba = base.rgba().to_vec();
+    if w >= 8 && h >= 8 && rgba.len() == (w * h * 4) as usize {
+        let cx = w as f32 * 0.76;
+        let cy = h as f32 * 0.76;
+        let r = (w as f32 * 0.21).max(3.0);
+        let ring = r + (w as f32 * 0.065).max(1.2);
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                let d = (dx * dx + dy * dy).sqrt();
+                let idx = ((y * w + x) * 4) as usize;
+                if d <= r {
+                    rgba[idx..idx + 4].copy_from_slice(&color);
+                } else if d <= ring {
+                    rgba[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+                }
+            }
+        }
+    }
+    tauri::image::Image::new_owned(rgba, w, h)
+}
 #[tauri::command]
-async fn action(d: tauri::State<'_, Desktop>, op: String) -> Result<Value, String> {
+async fn connect_account(d: tauri::State<'_, Desktop>, id: String) -> Result<Value, String> {
+    d.controller.ask(Command::ConnectAccount { id }).await
+}
+#[tauri::command]
+async fn manage_account(
+    d: tauri::State<'_, Desktop>,
+    op: String,
+    id: String,
+    label: Option<String>,
+) -> Result<Value, String> {
+    let cmd = match op.as_str() {
+        "select" => Command::SelectAccount { id, label },
+        "forget" => Command::ForgetAccount(id),
+        _ => return Err("未知账户操作".into()),
+    };
+    d.controller.ask(cmd).await
+}
+#[tauri::command]
+async fn save_billing(
+    d: tauri::State<'_, Desktop>,
+    balance_yuan: Option<f64>,
+    registered_mac: Option<String>,
+    clear: bool,
+) -> Result<Value, String> {
+    d.controller
+        .ask(Command::SaveBilling {
+            balance_yuan,
+            registered_mac,
+            clear,
+        })
+        .await
+}
+#[tauri::command]
+async fn import_portal(d: tauri::State<'_, Desktop>, text: String) -> Result<Value, String> {
+    d.controller.ask(Command::ImportPortalText(text)).await
+}
+fn right_dock_geometry(app: &tauri::AppHandle) -> (f64, f64, f64, f64) {
+    let mut w = 404.0_f64;
+    let mut h = 668.0_f64;
+    let mut lx = 100.0_f64;
+    let mut ly = 60.0_f64;
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor().max(0.5);
+        let work = mon.work_area();
+        let work_x = work.position.x as f64 / scale;
+        let work_y = work.position.y as f64 / scale;
+        let work_w = work.size.width as f64 / scale;
+        let work_h = work.size.height as f64 / scale;
+        let margin = 20.0;
+        w = 404.0_f64.min((work_w - margin * 2.0).max(370.0));
+        h = 668.0_f64.min((work_h - 36.0).max(560.0));
+        lx = (work_x + work_w - w - margin).max(work_x + 8.0);
+        ly = (work_y + (work_h - h) / 2.0).max(work_y + 12.0);
+    }
+    (w, h, lx, ly)
+}
+fn dock_right(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    if let Ok(Some(mon)) = app.primary_monitor() {
+        let scale = mon.scale_factor().max(0.5);
+        let work = mon.work_area();
+        let margin = (20.0 * scale).round() as i32;
+        let size = win.outer_size().unwrap_or_else(|_| {
+            tauri::PhysicalSize::new(
+                (404.0 * scale).round() as u32,
+                (668.0 * scale).round() as u32,
+            )
+        });
+        let x = (work.position.x + work.size.width as i32 - size.width as i32 - margin)
+            .max(work.position.x + 8);
+        let y = (work.position.y + (work.size.height as i32 - size.height as i32) / 2)
+            .max(work.position.y + 12);
+        let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(x, y)));
+    }
+}
+#[tauri::command]
+async fn action(
+    app: tauri::AppHandle,
+    d: tauri::State<'_, Desktop>,
+    op: String,
+) -> Result<Value, String> {
     let cmd = match op.as_str() {
         "logout" => Command::Disconnect,
         "forget" => Command::Forget,
         "history" => Command::History,
         "clear" => Command::Clear,
         "doctor" => Command::Diagnose,
+        "export_diag" => Command::ExportDiagnostics,
+        "refresh_gateway" => Command::RefreshGateway,
         "timeout" => Command::Simulate(Failure::NetworkTimeout),
         "kick" => Command::Simulate(Failure::KickedByOtherDevice),
+        "dock_right" if !d.checking => {
+            if let Some(w) = app.get_webview_window("main") {
+                dock_right(&app, &w);
+            }
+            return Ok(Value::Null);
+        }
         "portal" if !d.checking => {
             native::open_portal();
+            return Ok(Value::Null);
+        }
+        "wifi_portal" if !d.checking => {
+            native::open_wifi_portal();
             return Ok(Value::Null);
         }
         "open_logs" if !d.checking => {
@@ -95,6 +211,9 @@ fn open_window(app: &tauri::AppHandle) {
             return;
         }
         if let Some(w) = handle.get_webview_window("main") {
+            if w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true) {
+                dock_right(&handle, &w);
+            }
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -106,6 +225,7 @@ fn open_window(app: &tauri::AppHandle) {
         }
         let d = handle.state::<Desktop>();
         let demo = d.controller.snapshot().demo;
+        let (win_w, win_h, win_x, win_y) = right_dock_geometry(&handle);
         let mut builder =
             WebviewWindowBuilder::new(&handle, "main", WebviewUrl::App("index.html".into()))
                 .title(if demo {
@@ -113,9 +233,9 @@ fn open_window(app: &tauri::AppHandle) {
                 } else {
                     "吉连 · 吉林大学校园网"
                 })
-                .inner_size(1050., 735.)
-                .min_inner_size(810., 610.)
-                .center()
+                .inner_size(win_w, win_h)
+                .min_inner_size(370., 560.)
+                .position(win_x, win_y)
                 .decorations(false)
                 .shadow(true)
                 .disable_drag_drop_handler()
@@ -132,6 +252,9 @@ fn open_window(app: &tauri::AppHandle) {
         }
         match builder.build() {
             Ok(win) => {
+                if !d.checking {
+                    dock_right(&handle, &win);
+                }
                 let c_show = d.controller.clone();
                 tauri::async_runtime::spawn(async move {
                     let _ = c_show.ask(Command::UiVisible(true)).await;
@@ -169,23 +292,45 @@ fn exit(app: &tauri::AppHandle) {
 }
 fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let demo = app.state::<Desktop>().controller.snapshot().demo;
+    let checking = app.state::<Desktop>().checking;
     let label = if demo {
         "吉连 · 演示"
     } else {
         "吉连 · Rust"
     };
+    let status_line = MenuItem::with_id(app, "status_line", "未连接", false, None::<&str>)?;
+    let sep0 = PredefinedMenuItem::separator(app)?;
     let show = MenuItem::with_id(app, "show", format!("打开{label}"), true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "连接校园网", true, None::<&str>)?;
+    let copy_ip = MenuItem::with_id(app, "copy_ip", "复制当前 IPv4", false, None::<&str>)?;
     let portal = MenuItem::with_id(app, "portal", "校方自助营业厅", true, None::<&str>)?;
+    let wifi_portal =
+        MenuItem::with_id(app, "wifi_portal", "校园网网页认证入口", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出吉连", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &toggle, &portal, &sep, &quit])?;
-    let icon = app
+    let menu = Menu::with_items(
+        app,
+        &[
+            &status_line,
+            &sep0,
+            &show,
+            &toggle,
+            &copy_ip,
+            &portal,
+            &wifi_portal,
+            &sep,
+            &quit,
+        ],
+    )?;
+    let base_icon = app
         .default_window_icon()
         .cloned()
         .expect("bundled application icon");
+    let icon_offline = badge_icon(&base_icon, [148, 163, 184, 255]);
+    let icon_online = badge_icon(&base_icon, [16, 185, 129, 255]);
+    let icon_warn = badge_icon(&base_icon, [245, 158, 11, 255]);
     let tray = TrayIconBuilder::with_id("main-tray")
-        .icon(icon)
+        .icon(icon_offline.clone())
         .tooltip(label)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -193,6 +338,20 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
             "show" => open_window(app),
             "quit" => exit(app),
             "portal" => native::open_portal(),
+            "wifi_portal" => native::open_wifi_portal(),
+            "copy_ip" => {
+                let ip = app
+                    .state::<Desktop>()
+                    .controller
+                    .snapshot()
+                    .selected
+                    .and_then(|a| a.ip);
+                if let Some(addr) = ip {
+                    if platform::copy_text(&addr.to_string()) {
+                        let _ = app.emit("notice", "已复制当前 IPv4 地址");
+                    }
+                }
+            }
             "toggle" => {
                 let c = app.state::<Desktop>().controller.clone();
                 let s = c.snapshot();
@@ -248,14 +407,63 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let mut states = app.state::<Desktop>().controller.follow();
     tauri::async_runtime::spawn(async move {
         let mut last = String::new();
+        let mut last_status_line = String::new();
+        let mut last_has_ip = false;
+        let mut last_tier = 0u8;
+        let mut last_paused_notified = false;
         let mut tip = String::new();
         let mut reminded = String::new();
+        let mut quota_notified = String::new();
+        let mut balance_notified = String::new();
+        let mut mac_notified = false;
         loop {
             let v = states.borrow_and_update().clone();
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.emit("session", &v);
             }
             let active = is_active(&v.status);
+            let tier = match v.status.as_str() {
+                "online" => 1u8,
+                "connecting" | "waiting" | "retrying" | "paused" => 2u8,
+                _ => 0u8,
+            };
+            if tier != last_tier {
+                let next_icon = match tier {
+                    1 => icon_online.clone(),
+                    2 => icon_warn.clone(),
+                    _ => icon_offline.clone(),
+                };
+                let _ = tray.set_icon(Some(next_icon));
+                last_tier = tier;
+            }
+            let status_text = match v.status.as_str() {
+                "online" => {
+                    if let Some(ms) = v.latency {
+                        if ms < 10.0 {
+                            format!("已连接 · {:.1} ms", ms)
+                        } else {
+                            format!("已连接 · {:.0} ms", ms)
+                        }
+                    } else {
+                        "已连接".into()
+                    }
+                }
+                "connecting" => "正在连接…".into(),
+                "waiting" => "等待有线网络…".into(),
+                "retrying" => "准备自动重连…".into(),
+                "paused" => "已暂停".into(),
+                "suspended" => "已挂起".into(),
+                _ => "未连接".into(),
+            };
+            if status_text != last_status_line {
+                let _ = status_line.set_text(&status_text);
+                last_status_line = status_text;
+            }
+            let has_ip = v.selected.as_ref().is_some_and(|a| a.ip.is_some());
+            if has_ip != last_has_ip {
+                let _ = copy_ip.set_enabled(has_ip);
+                last_has_ip = has_ip;
+            }
             if last != v.status {
                 let _ = toggle.set_text(if active {
                     "断开并停止重连"
@@ -274,15 +482,80 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     ))
                 }
             }
+            let win_open = app.get_webview_window("main").is_some();
+            let allow_toast = !v.demo && !checking && (!v.preferences.quiet || !native::quiet());
+            if v.status == "paused" && v.failure.is_some() {
+                if !last_paused_notified {
+                    if win_open {
+                        let _ = app.emit("notice", v.message.as_str());
+                    } else if allow_toast {
+                        native::notify("吉连 · 连接已暂停", &v.message, true);
+                    }
+                    last_paused_notified = true;
+                }
+            } else {
+                last_paused_notified = false;
+            }
             if v.reminder_due {
                 hint.push_str("\n已到续费提醒日期");
-                if reminded != v.preferences.reminder
-                    && (!v.preferences.quiet || !native::quiet())
-                    && app.get_webview_window("main").is_some()
-                {
-                    let _ = app.emit("notice", "已到续费提醒日期，请在校方营业厅核对套餐。");
-                    reminded = v.preferences.reminder.clone();
+                if reminded != v.preferences.reminder {
+                    if win_open {
+                        if !v.preferences.quiet || !native::quiet() {
+                            let _ =
+                                app.emit("notice", "已到续费提醒日期，请在校方营业厅核对套餐。");
+                            reminded = v.preferences.reminder.clone();
+                        }
+                    } else if allow_toast {
+                        native::notify(
+                            "吉连 · 续费提醒",
+                            "已到续费提醒日期，请在校方营业厅核对套餐。",
+                            false,
+                        );
+                        reminded = v.preferences.reminder.clone();
+                    }
                 }
+            }
+            if v.quota_due {
+                let q_key = format!("{}GB", v.preferences.quota_gb);
+                hint.push_str(&format!("\n本月流量已达预警阈值 {}", q_key));
+                if quota_notified != q_key {
+                    let msg = format!("本月累计流量已达到预设预警阈值 {}", q_key);
+                    if win_open {
+                        let _ = app.emit("notice", msg.as_str());
+                        quota_notified = q_key;
+                    } else if allow_toast {
+                        native::notify("吉连 · 流量预警", &msg, true);
+                        quota_notified = q_key;
+                    }
+                }
+            }
+            if matches!(v.billing.alert.as_str(), "zero" | "arrears") {
+                if balance_notified != v.billing.alert {
+                    let msg = "校园网预计余额不足，请及时前往校方营业厅缴费。";
+                    if win_open {
+                        let _ = app.emit("notice", msg);
+                        balance_notified = v.billing.alert.clone();
+                    } else if allow_toast {
+                        native::notify("吉连 · 余额提醒", msg, true);
+                        balance_notified = v.billing.alert.clone();
+                    }
+                }
+            } else {
+                balance_notified.clear();
+            }
+            if v.billing.mac_mismatch {
+                if !mac_notified {
+                    let msg = "当前有线网卡 MAC 与营业厅登记 MAC 不一致，请核对绑定。";
+                    if win_open {
+                        let _ = app.emit("notice", msg);
+                        mac_notified = true;
+                    } else if allow_toast {
+                        native::notify("吉连 · MAC 核对警告", msg, true);
+                        mac_notified = true;
+                    }
+                }
+            } else {
+                mac_notified = false;
             }
             if tip != hint {
                 let _ = tray.set_tooltip(Some(&hint));
@@ -448,7 +721,16 @@ fn main() -> ExitCode {
             controller: c.clone(),
             checking: check,
         })
-        .invoke_handler(tauri::generate_handler![snapshot, login, save, action])
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            login,
+            save,
+            action,
+            connect_account,
+            manage_account,
+            save_billing,
+            import_portal
+        ])
         .setup(move |app| {
             let handle = app.handle().clone();
             tray(&handle)?;

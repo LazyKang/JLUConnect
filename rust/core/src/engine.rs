@@ -1,9 +1,9 @@
 //! One serialized owner for the session, its timers, user intent and database.
 //! Closing a WebView only drops a receiver. A cancelled worker is joined before another can bind.
 use crate::{
-    auth::{self, Failure, Login, Session},
+    auth::{self, Failure, GatewayUsage, Login, Session},
     platform::{self, Adapter, Vault},
-    store::{self, Config, History, Preferences},
+    store::{self, BillingView, Config, History, Preferences, SavedAccount},
 };
 use chrono::{Local, Utc};
 use serde::Serialize;
@@ -34,6 +34,8 @@ pub struct Snapshot {
     pub legacy_busy: bool,
     pub account_hint: String,
     pub session_hint: String,
+    pub accounts: Vec<SavedAccount>,
+    pub active_account_id: String,
     pub preferences: Preferences,
     pub adapters: Vec<Adapter>,
     pub selected: Option<Adapter>,
@@ -45,6 +47,10 @@ pub struct Snapshot {
     pub samples: VecDeque<Sample>,
     pub rx: u64,
     pub tx: u64,
+    pub month_bytes: u64,
+    pub quota_due: bool,
+    pub gateway_usage: Option<GatewayUsage>,
+    pub billing: BillingView,
     pub history_revision: u64,
     pub storage_warning: bool,
     pub reminder_due: bool,
@@ -53,7 +59,8 @@ impl Snapshot {
     pub fn brief(&self) -> Value {
         json!({"status":self.status,"message":self.message,"demo":self.demo,"failure":self.failure,
                "connectedAt":self.connected_at,"latency":self.latency,"attempts":self.attempts,
-               "retryAt":self.retry_at,"rx":self.rx,"tx":self.tx,"legacyBusy":self.legacy_busy})
+               "retryAt":self.retry_at,"rx":self.rx,"tx":self.tx,"monthBytes":self.month_bytes,
+               "quotaDue":self.quota_due,"legacyBusy":self.legacy_busy})
     }
 }
 pub enum Command {
@@ -62,12 +69,28 @@ pub enum Command {
         pass: Zeroizing<String>,
         remember: bool,
     },
+    ConnectAccount {
+        id: String,
+    },
+    SelectAccount {
+        id: String,
+        label: Option<String>,
+    },
+    ForgetAccount(String),
     Disconnect,
     Save(Preferences),
     Forget,
     History,
     Clear,
     Diagnose,
+    ExportDiagnostics,
+    RefreshGateway,
+    SaveBilling {
+        balance_yuan: Option<f64>,
+        registered_mac: Option<String>,
+        clear: bool,
+    },
+    ImportPortalText(String),
     Suspend,
     Resume,
     Quit,
@@ -87,6 +110,7 @@ impl Command {
 enum Signal {
     Online,
     Beat(Option<f64>),
+    Gateway(GatewayUsage),
     End(Failure),
 }
 #[derive(Clone)]
@@ -164,10 +188,28 @@ impl Machine {
         if !demo {
             crate::log::info("engine", "吉连 Rust 核心启动");
         }
-        let config = match &dir {
+        let mut config = match &dir {
             Some(d) => Config::load(d)?,
             None => Config::default(),
         };
+        if let Some(d) = &dir {
+            if config.accounts.is_empty() && !config.account_hint.is_empty() {
+                if let Ok(legacy) = Vault::new(d).read() {
+                    let id = store::account_id(&legacy.user);
+                    let hint = store::mask(&legacy.user);
+                    if Vault::for_account(d, &id).save(&legacy).is_ok() {
+                        config.accounts.push(SavedAccount {
+                            id: id.clone(),
+                            hint,
+                            label: String::new(),
+                        });
+                        config.active_account_id = id;
+                        config.sync_hint();
+                        let _ = config.save(d);
+                    }
+                }
+            }
+        }
         let history = History::open(dir.as_deref()).map_err(|_| "无法打开本地历史记录")?;
         let view = Snapshot {
             status: if config.paused { "paused" } else { "offline" }.into(),
@@ -180,6 +222,8 @@ impl Machine {
             failure: None,
             account_hint: config.account_hint.clone(),
             session_hint: String::new(),
+            accounts: config.accounts.clone(),
+            active_account_id: config.active_account_id.clone(),
             demo,
             legacy_busy: false,
             preferences: config.prefs.clone(),
@@ -193,6 +237,10 @@ impl Machine {
             samples: VecDeque::with_capacity(61),
             rx: 0,
             tx: 0,
+            month_bytes: 0,
+            quota_due: false,
+            gateway_usage: None,
+            billing: BillingView::default(),
             history_revision: 0,
             storage_warning: false,
             reminder_due: false,
@@ -235,11 +283,51 @@ impl Machine {
             Ok(())
         }
     }
+    fn update_billing(&mut self) {
+        let current_mac = self.view.selected.as_ref().map(|a| a.mac).unwrap_or([0; 6]);
+        let gw_cents = self
+            .view
+            .gateway_usage
+            .as_ref()
+            .and_then(|g| g.gateway_balance_cents);
+        self.view.billing = store::estimate_billing(
+            &self.config.billing,
+            gw_cents,
+            current_mac,
+            Local::now().date_naive(),
+        );
+    }
+    fn spawn_gateway_fetch(&mut self) {
+        if self.view.demo {
+            self.view.gateway_usage = Some(GatewayUsage {
+                used_minutes: 12480,
+                used_flow_kb: 34_603_008,
+                gateway_balance_cents: None,
+                fetched_at: now(),
+            });
+            self.update_billing();
+            return;
+        }
+        if self.view.status != "online" {
+            return;
+        }
+        let (server_ip, _) = self.config.prefs.resolved_server();
+        let gen = self.generation;
+        let sender = self.signals.clone();
+        tokio::spawn(async move {
+            if let Some(usage) = auth::fetch_gateway_usage(server_ip).await {
+                let _ = sender.send((gen, Signal::Gateway(usage)));
+            }
+        });
+    }
     fn commit(&mut self, c: Config) -> Result<(), String> {
         self.persist(&c)?;
         self.view.account_hint = c.account_hint.clone();
+        self.view.accounts = c.accounts.clone();
+        self.view.active_account_id = c.active_account_id.clone();
         self.view.preferences = c.prefs.clone();
         self.config = c;
+        self.update_billing();
         Ok(())
     }
     fn event(&mut self, kind: &str, detail: &str) {
@@ -266,12 +354,15 @@ impl Machine {
         }
     }
     fn refresh(&mut self) {
+        let (server_ip, _) = self.config.prefs.resolved_server();
+        let quota_gb = self.config.prefs.quota_gb;
+        let date = self.config.prefs.reminder.clone();
         let v = &mut self.view;
         v.legacy_busy = !v.demo && self.guard.is_none() && platform::legacy_busy();
         v.adapters = if v.demo {
             vec![Adapter::sample()]
         } else {
-            platform::adapters()
+            platform::adapters_for(server_ip)
         };
         v.selected = platform::select(
             &v.adapters,
@@ -279,8 +370,11 @@ impl Machine {
                 .as_deref()
                 .unwrap_or(&self.config.prefs.adapter_id),
         );
-        let date = &self.config.prefs.reminder;
-        v.reminder_due = !date.is_empty() && *date <= Local::now().date_naive().to_string();
+        v.reminder_due = !date.is_empty() && date <= Local::now().date_naive().to_string();
+        v.month_bytes = self.history.month_total();
+        v.quota_due =
+            quota_gb > 0 && v.month_bytes >= (quota_gb as u64).saturating_mul(1_073_741_824);
+        self.update_billing();
     }
     fn sample(&mut self) {
         self.tick += 1;
@@ -346,6 +440,9 @@ impl Machine {
     }
     fn fail(&mut self, reason: Failure) {
         crate::log::warn("engine", &format!("会话异常: {reason:?} - {}", reason.message()));
+        if self.wanted {
+            self.history.record_drop();
+        }
         self.view.failure = Some(reason);
         self.event("failure", reason.message());
         if let Some(seconds) = backoff(
@@ -378,6 +475,7 @@ impl Machine {
         if !self.view.demo {
             let g = platform::single_instance("")?;
             let fresh = !user.is_empty() || !pass.is_empty();
+            let (_, server_port) = self.config.prefs.resolved_server();
             // Once chosen, never switch a live or reconnecting session to another adapter.
             // On boot a remembered adapter may still be acquiring a DHCP address.
             let binding = match self.view.selected.as_ref() {
@@ -386,7 +484,7 @@ impl Machine {
                         || (!self.config.prefs.adapter_id.is_empty() && a.link_ready())
                         || (self.view.adapters.len() == 1 && a.link_ready()) =>
                 {
-                    if platform::port_owner(a.ip)?.is_some() {
+                    if platform::port_owner_on(a.ip, server_port)?.is_some() {
                         return Err(Failure::PortOccupied);
                     }
                     if !a.routed {
@@ -403,11 +501,19 @@ impl Machine {
                 Some(_) => return Err(Failure::NetworkUnavailable),
                 None => return Err(Failure::AdapterMissing),
             };
-            let vault = Vault::new(self.dir.as_ref().ok_or(Failure::Storage)?);
+            let dir = self.dir.as_ref().ok_or(Failure::Storage)?;
             let login = if fresh {
                 Login::new(user, pass.to_string())?
+            } else if !self.config.active_account_id.is_empty() {
+                Vault::for_account(dir, &self.config.active_account_id)
+                    .read()
+                    .or_else(|_| Vault::new(dir).read())?
+            } else if let Some(first) = self.config.accounts.first() {
+                Vault::for_account(dir, &first.id)
+                    .read()
+                    .or_else(|_| Vault::new(dir).read())?
             } else if !self.config.account_hint.is_empty() {
-                vault.read()?
+                Vault::new(dir).read()?
             } else {
                 return Err(Failure::MissingCredential);
             };
@@ -453,12 +559,13 @@ impl Machine {
         let (stop, cancel) = oneshot::channel();
         let credential = self.active.clone();
         let demo = self.view.demo;
+        let (server_ip, server_port) = self.config.prefs.resolved_server();
         let sender = self.signals.clone();
         let task = tokio::spawn(async move {
             let emit = |sig| {
                 let _ = sender.send((generation, sig));
             };
-            let result = serve(a, credential, demo, cancel, &emit).await;
+            let result = serve(a, credential, demo, server_ip, server_port, cancel, &emit).await;
             if let Err(e) = result {
                 emit(Signal::End(e))
             }
@@ -474,11 +581,23 @@ impl Machine {
                 if self.remember_after_success {
                     self.remember_after_success = false;
                     if let (Some(dir), Some(login)) = (&self.dir, &self.active) {
-                        if Vault::new(dir).save(login).is_ok() {
+                        let id = store::account_id(&login.user);
+                        let hint = store::mask(&login.user);
+                        if Vault::for_account(dir, &id).save(login).is_ok() {
                             let mut c = self.config.clone();
-                            c.account_hint = store::mask(&login.user);
-                            if let Some(id) = &self.binding {
-                                c.prefs.adapter_id = id.clone()
+                            if let Some(existing) = c.accounts.iter_mut().find(|a| a.id == id) {
+                                existing.hint = hint;
+                            } else {
+                                c.accounts.push(SavedAccount {
+                                    id: id.clone(),
+                                    hint,
+                                    label: String::new(),
+                                });
+                            }
+                            c.active_account_id = id;
+                            c.sync_hint();
+                            if let Some(aid) = &self.binding {
+                                c.prefs.adapter_id = aid.clone()
                             }
                             if self.commit(c).is_err() {
                                 self.view.storage_warning = true
@@ -506,6 +625,11 @@ impl Machine {
                         "已连接校园网"
                     },
                 );
+                self.spawn_gateway_fetch();
+            }
+            Signal::Gateway(usage) => {
+                self.view.gateway_usage = Some(usage);
+                self.update_billing();
             }
             Signal::Beat(ms) => {
                 if self.history.heartbeat(ms).is_err() {
@@ -530,6 +654,9 @@ impl Machine {
             return false;
         }
         self.step_count = self.step_count.wrapping_add(1);
+        if self.view.status == "online" {
+            self.history.add_online_secs(1);
+        }
         let mut changed = false;
         let busy_state = matches!(
             self.view.status.as_str(),
@@ -541,7 +668,14 @@ impl Machine {
         if should_poll {
             self.refresh();
             self.sample();
+            self.view.month_bytes = self.history.month_total();
+            let quota_gb = self.config.prefs.quota_gb;
+            self.view.quota_due = quota_gb > 0
+                && self.view.month_bytes >= (quota_gb as u64).saturating_mul(1_073_741_824);
             changed = true;
+        }
+        if self.step_count % 600 == 0 && self.view.status == "online" {
+            self.spawn_gateway_fetch();
         }
         if self.step_count % 30 == 0 {
             match self.history.flush() {
@@ -592,6 +726,7 @@ impl Machine {
                     if self.loss_ticks >= 2 {
                         self.loss_ticks = 0;
                         self.stop().await;
+                        self.history.record_drop();
                         if self.config.prefs.retry {
                             self.event("lost", "有线链路或 IPv4 地址发生变化");
                             self.state("waiting", "等待网卡和校园网路由恢复");
@@ -627,10 +762,11 @@ impl Machine {
     async fn diagnosis(&mut self) -> Value {
         self.refresh();
         let a = self.view.selected.as_ref();
+        let (_, server_port) = self.config.prefs.resolved_server();
         let busy = if self.view.demo {
             Ok(None)
         } else {
-            platform::port_owner(a.and_then(|x| x.ip))
+            platform::port_owner_on(a.and_then(|x| x.ip), server_port)
         };
         let mut checks = vec![];
         fn push_check(
@@ -743,13 +879,43 @@ impl Machine {
             "会话已建立",
             "尚未建立会话，请查看首页",
         );
+        if !self.config.billing.registered_mac.is_empty() {
+            item(
+                &mut checks,
+                "登记 MAC 核对",
+                !self.view.billing.mac_mismatch,
+                "当前有线网卡 MAC 与营业厅登记一致",
+                "当前有线网卡 MAC 与营业厅登记不一致，请前往营业厅核对变更",
+            );
+        }
         if self.view.demo {
             item(&mut checks, "校内 DNS 解析", true, "演示模式跳过真实域名解析", "");
             item(&mut checks, "校内服务可达", true, "演示模式跳过真实校内探测", "");
             item(&mut checks, "互联网连通", true, "演示模式跳过真实外网探测", "");
+            item(&mut checks, "IPv6 连通性", true, "演示模式跳过真实 IPv6 探测", "");
         } else {
             let probe_timeout = Duration::from_millis(2000);
-            let (dns_res, campus_res, inet_res) = tokio::join!(
+            let v6_fut = async {
+                if !has_v6 {
+                    return None;
+                }
+                let addr = match time::timeout(
+                    probe_timeout,
+                    tokio::net::lookup_host(("www.baidu.com", 443)),
+                )
+                .await
+                {
+                    Ok(Ok(mut it)) => it
+                        .find(|s| s.is_ipv6())
+                        .unwrap_or_else(|| "[2400:3200:baba::1]:443".parse().unwrap()),
+                    _ => "[2400:3200:baba::1]:443".parse().unwrap(),
+                };
+                Some(matches!(
+                    time::timeout(probe_timeout, tokio::net::TcpStream::connect(addr)).await,
+                    Ok(Ok(_))
+                ))
+            };
+            let (dns_res, campus_res, inet_res, v6_res) = tokio::join!(
                 time::timeout(probe_timeout, tokio::net::lookup_host(("ip.jlu.edu.cn", 443))),
                 time::timeout(
                     probe_timeout,
@@ -759,6 +925,7 @@ impl Machine {
                     probe_timeout,
                     tokio::net::TcpStream::connect(("www.baidu.com", 443))
                 ),
+                v6_fut,
             );
             let dns_ok = dns_res.is_ok_and(|r| r.is_ok_and(|mut it| it.next().is_some()));
             let campus_ok = matches!(campus_res, Ok(Ok(_)));
@@ -784,6 +951,32 @@ impl Machine {
                 "外部网络连通正常",
                 "尚未连通外部网络（请先完成校园网认证）",
             );
+            match v6_res {
+                None => push_check(
+                    &mut checks,
+                    "IPv6 连通性",
+                    false,
+                    "info",
+                    "",
+                    "未分配全局 IPv6 地址，跳过探测",
+                ),
+                Some(true) => push_check(
+                    &mut checks,
+                    "IPv6 连通性",
+                    true,
+                    "ok",
+                    "IPv6 外部网络连通正常",
+                    "",
+                ),
+                Some(false) => push_check(
+                    &mut checks,
+                    "IPv6 连通性",
+                    false,
+                    "info",
+                    "",
+                    "已分配 IPv6 地址但外网 IPv6 暂不可达（不影响 IPv4 上网）",
+                ),
+            }
         }
         json!({
             "checks": checks,
@@ -815,11 +1008,65 @@ impl Machine {
                 self.event("manual", "主动断开，已停止自动重连");
                 self.persist(&self.config)?;
             }
+            Command::ConnectAccount { id } => {
+                if !self.view.demo {
+                    if !self.config.accounts.iter().any(|a| a.id == id) {
+                        return Err("未找到所选保存账号".into());
+                    }
+                    let mut c = self.config.clone();
+                    c.active_account_id = id;
+                    c.sync_hint();
+                    self.commit(c)?;
+                }
+                if let Err(f) = self.connect(String::new(), Zeroizing::new(String::new()), false) {
+                    self.fail(f);
+                    return Err(f.message().into());
+                }
+            }
+            Command::SelectAccount { id, label } => {
+                if self.view.demo {
+                    return Ok(Value::Null);
+                }
+                let mut c = self.config.clone();
+                let Some(entry) = c.accounts.iter_mut().find(|a| a.id == id) else {
+                    return Err("未找到所选保存账号".into());
+                };
+                if let Some(l) = label {
+                    entry.label = l.trim().chars().take(24).collect();
+                }
+                c.active_account_id = id;
+                c.sync_hint();
+                self.commit(c)?;
+            }
+            Command::ForgetAccount(id) => {
+                if self.wanted && (id.is_empty() || id == self.config.active_account_id) {
+                    return Err("请先断开连接再清除当前使用的账号".into());
+                }
+                let mut c = self.config.clone();
+                if let Some(d) = &self.dir {
+                    Vault::for_account(d, &id)
+                        .forget()
+                        .map_err(|e| e.message())?;
+                    if c.accounts.len() <= 1 {
+                        let _ = Vault::new(d).forget();
+                    }
+                }
+                c.accounts.retain(|a| a.id != id);
+                c.sync_hint();
+                if c.accounts.is_empty() {
+                    c.prefs.auto_login = false;
+                }
+                self.commit(c)?;
+            }
             Command::Save(p) => {
                 p.validate()?;
                 let old = self.config.prefs.clone();
                 if self.wanted && p.adapter_id != old.adapter_id {
                     return Err("请先断开连接再切换网卡".into());
+                }
+                if self.wanted && (p.server_ip != old.server_ip || p.server_port != old.server_port)
+                {
+                    return Err("请先断开连接再修改认证服务器".into());
                 }
                 if p.adapter_id != old.adapter_id
                     && !p.adapter_id.is_empty()
@@ -855,9 +1102,14 @@ impl Machine {
                     return Err("请先断开连接再清除保存的账号".into());
                 }
                 if let Some(d) = &self.dir {
+                    for a in &self.config.accounts {
+                        let _ = Vault::for_account(d, &a.id).forget();
+                    }
                     Vault::new(d).forget().map_err(|e| e.message())?
                 }
                 let mut c = self.config.clone();
+                c.accounts.clear();
+                c.active_account_id.clear();
                 c.account_hint.clear();
                 c.prefs.auto_login = false;
                 self.commit(c)?;
@@ -874,6 +1126,130 @@ impl Machine {
                 self.view.history_revision += 1;
             }
             Command::Diagnose => return Ok(self.diagnosis().await),
+            Command::RefreshGateway => {
+                if self.view.demo {
+                    self.spawn_gateway_fetch();
+                    return Ok(json!(self.view.gateway_usage));
+                }
+                if self.view.status != "online" {
+                    return Err("请先连接校园网再刷新校方计费信息".into());
+                }
+                let (server_ip, _) = self.config.prefs.resolved_server();
+                if let Some(usage) = auth::fetch_gateway_usage(server_ip).await {
+                    self.view.gateway_usage = Some(usage.clone());
+                    self.update_billing();
+                    return Ok(json!(usage));
+                }
+                return Err("暂未读取到校方网关计费页，请确认已直连校园网".into());
+            }
+            Command::SaveBilling {
+                balance_yuan,
+                registered_mac,
+                clear,
+            } => {
+                let mut c = self.config.clone();
+                if clear {
+                    c.billing = Default::default();
+                } else {
+                    if let Some(y) = balance_yuan {
+                        if !y.is_finite() || !(-1000.0..=100_000.0).contains(&y) {
+                            return Err("请输入合理的余额金额（-1000 ～ 100000 元）".into());
+                        }
+                        c.billing.synced_balance_cents = Some((y * 100.0).round() as i64);
+                        c.billing.synced_date = Local::now().date_naive().to_string();
+                    }
+                    if let Some(m) = registered_mac {
+                        let trimmed = m.trim();
+                        if trimmed.is_empty() {
+                            c.billing.registered_mac.clear();
+                        } else {
+                            c.billing.registered_mac = store::normalize_mac(trimmed)
+                                .ok_or("MAC 地址格式无效（如 AA:BB:CC:DD:EE:FF）")?;
+                        }
+                    }
+                }
+                self.commit(c)?;
+            }
+            Command::ImportPortalText(text) => {
+                let parsed = store::parse_portal_text(&text);
+                if parsed.balance_cents.is_none() && parsed.registered_mac.is_none() {
+                    return Err(
+                        "未在粘贴内容中识别到余额或 MAC 地址，请先在营业厅点「信息」后全选复制"
+                            .into(),
+                    );
+                }
+                let mut c = self.config.clone();
+                if let Some(cents) = parsed.balance_cents {
+                    c.billing.synced_balance_cents = Some(cents);
+                    c.billing.synced_date = Local::now().date_naive().to_string();
+                }
+                if let Some(mac) = &parsed.registered_mac {
+                    c.billing.registered_mac = mac.clone();
+                }
+                self.commit(c)?;
+                return Ok(json!(parsed));
+            }
+            Command::ExportDiagnostics => {
+                let diag = self.diagnosis().await;
+                let mut lines = vec![
+                    format!(
+                        "吉连 · JLU Connect 0.7.0 脱敏排障报告（{}）",
+                        if self.view.demo { "离线演示" } else { "实网模式" }
+                    ),
+                    format!("生成时间: {}", Local::now().format("%Y-%m-%d %H:%M:%S")),
+                    format!(
+                        "状态: {} · 失败代码: {}",
+                        self.view.status,
+                        self.view
+                            .failure
+                            .map(|f| format!("{f:?}"))
+                            .unwrap_or_else(|| "无".into())
+                    ),
+                    format!(
+                        "网卡概览: 协商速率 {} Mbps · IPv4 {} · IPv6 {}",
+                        self.view.selected.as_ref().map(|a| a.speed).unwrap_or(0),
+                        if self.view.selected.as_ref().is_some_and(|a| a.ip.is_some()) {
+                            "已获取"
+                        } else {
+                            "未获取"
+                        },
+                        if self.view.selected.as_ref().is_some_and(|a| a.ipv6.is_some()) {
+                            "已获取"
+                        } else {
+                            "未获取"
+                        }
+                    ),
+                    String::new(),
+                    "【诊断结果】".into(),
+                ];
+                if let Some(arr) = diag["checks"].as_array() {
+                    for row in arr {
+                        let tag = if row["ok"] == true {
+                            "通过"
+                        } else if row["level"] == "info" {
+                            "提示"
+                        } else {
+                            "待检查"
+                        };
+                        lines.push(format!(
+                            "[{tag}] {} · {}",
+                            row["name"].as_str().unwrap_or_default(),
+                            row["hint"].as_str().unwrap_or_default()
+                        ));
+                    }
+                }
+                if !self.view.demo {
+                    let logs = crate::log::read_recent(40);
+                    if !logs.is_empty() {
+                        lines.push(String::new());
+                        lines.push("【近期脱敏日志】".into());
+                        lines.extend(logs);
+                    }
+                }
+                lines.push(String::new());
+                lines.push("说明: 已省略账号、IPv4/IPv6 地址、MAC 地址、代理地址及进程信息。".into());
+                return Ok(json!({ "text": lines.join("\n") }));
+            }
             Command::Suspend => {
                 if !self.suspended {
                     self.suspended = true;
@@ -965,6 +1341,8 @@ async fn serve(
     a: Adapter,
     login: Option<Arc<Login>>,
     demo: bool,
+    server_ip: std::net::Ipv4Addr,
+    server_port: u16,
     mut stop: oneshot::Receiver<()>,
     emit: &(impl Fn(Signal) + Sync),
 ) -> Result<(), Failure> {
@@ -981,7 +1359,7 @@ async fn serve(
     let mut session = tokio::select! {
         biased;
         _=&mut stop=>return Ok(()),
-        result=Session::connect(&login,a.ip.ok_or(Failure::NetworkUnavailable)?,a.mac)=>result?
+        result=Session::connect_to(&login,a.ip.ok_or(Failure::NetworkUnavailable)?,a.mac,server_ip,server_port)=>result?
     };
     emit(Signal::Online);
     let mut missed = 0;

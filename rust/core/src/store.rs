@@ -1,9 +1,11 @@
-use chrono::{Days, Local, Utc};
+use chrono::{Datelike, Days, Local, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
+    net::Ipv4Addr,
     path::{Path, PathBuf},
 };
 
@@ -22,6 +24,9 @@ pub struct Preferences {
     pub reminder: String,
     pub quiet: bool,
     pub hotkey: bool,
+    pub quota_gb: u32,
+    pub server_ip: String,
+    pub server_port: u16,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -38,6 +43,9 @@ impl Default for Preferences {
             reminder: String::new(),
             quiet: true,
             hotkey: false,
+            quota_gb: 0,
+            server_ip: String::new(),
+            server_port: crate::auth::PORT,
         }
     }
 }
@@ -46,14 +54,349 @@ impl Preferences {
         if !matches!(self.theme.as_str(), "system" | "light" | "dark")
             || !matches!(self.accent.as_str(), "blue" | "teal" | "violet")
             || self.adapter_id.len() > 160
+            || self.quota_gb > 10_000
+            || self.server_port == 0
+            || (!self.server_ip.is_empty() && self.server_ip.parse::<Ipv4Addr>().is_err())
             || (!self.reminder.is_empty()
                 && chrono::NaiveDate::parse_from_str(&self.reminder, "%Y-%m-%d").is_err())
         {
-            return Err("请检查设置或提醒日期".into());
+            return Err("请检查设置、提醒日期或认证服务器地址".into());
         }
         Ok(())
     }
+    pub fn resolved_server(&self) -> (Ipv4Addr, u16) {
+        let ip = self
+            .server_ip
+            .parse::<Ipv4Addr>()
+            .unwrap_or(crate::auth::CAMPUS);
+        let port = if self.server_port == 0 {
+            crate::auth::PORT
+        } else {
+            self.server_port
+        };
+        (ip, port)
+    }
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedAccount {
+    pub id: String,
+    pub hint: String,
+    pub label: String,
+}
+pub fn account_id(name: &str) -> String {
+    Sha256::digest(name.trim().to_lowercase().as_bytes())[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BillingProfile {
+    pub synced_balance_cents: Option<i64>,
+    pub synced_date: String,
+    pub registered_mac: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingView {
+    pub synced_balance_cents: Option<i64>,
+    pub synced_date: String,
+    pub estimated_balance_cents: Option<i64>,
+    pub paid_through: String,
+    pub remaining_months: u32,
+    pub alert: String,
+    pub registered_mac: String,
+    pub current_mac: String,
+    pub mac_mismatch: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedPortalInfo {
+    pub balance_cents: Option<i64>,
+    pub registered_mac: Option<String>,
+}
+
+pub fn format_mac(mac: [u8; 6]) -> String {
+    if mac == [0; 6] {
+        return String::new();
+    }
+    format!(
+        "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+        mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
+    )
+}
+
+pub fn normalize_mac(raw: &str) -> Option<String> {
+    let hex: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if hex.len() != 12 || hex == "000000000000" {
+        return None;
+    }
+    Some(format!(
+        "{}:{}:{}:{}:{}:{}",
+        &hex[0..2],
+        &hex[2..4],
+        &hex[4..6],
+        &hex[6..8],
+        &hex[8..10],
+        &hex[10..12]
+    ))
+}
+
+fn next_ym(y: i32, m: u32) -> (i32, u32) {
+    if m == 12 {
+        (y + 1, 1)
+    } else {
+        (y, m + 1)
+    }
+}
+
+fn is_free_month(m: u32) -> bool {
+    m == 2 || m == 7
+}
+
+pub fn estimate_billing(
+    profile: &BillingProfile,
+    gateway_balance_cents: Option<i64>,
+    current_mac: [u8; 6],
+    today: NaiveDate,
+) -> BillingView {
+    const MONTHLY_CENTS: i64 = 2000;
+    let estimated = if gateway_balance_cents.is_some() {
+        gateway_balance_cents
+    } else if let Some(base) = profile.synced_balance_cents {
+        let mut bal = base;
+        if let Ok(synced) = NaiveDate::parse_from_str(&profile.synced_date, "%Y-%m-%d") {
+            let (mut y, mut m) = (synced.year(), synced.month());
+            let (ty, tm) = (today.year(), today.month());
+            let mut steps = 0;
+            while (y, m) < (ty, tm) && steps < 240 {
+                let (ny, nm) = next_ym(y, m);
+                y = ny;
+                m = nm;
+                if !is_free_month(m) {
+                    bal -= MONTHLY_CENTS;
+                }
+                steps += 1;
+            }
+        }
+        Some(bal)
+    } else {
+        None
+    };
+
+    let (paid_through, remaining_months, alert) = match estimated {
+        None => (String::new(), 0, "none".to_string()),
+        Some(est) if est < 0 => (String::new(), 0, "arrears".to_string()),
+        Some(est) => {
+            let (mut cy, mut cm) = (today.year(), today.month());
+            let mut rem = est;
+            let mut covered = 0u32;
+            for _ in 0..120 {
+                let (ny, nm) = next_ym(cy, cm);
+                if is_free_month(nm) {
+                    cy = ny;
+                    cm = nm;
+                    covered += 1;
+                    continue;
+                }
+                if rem >= MONTHLY_CENTS {
+                    rem -= MONTHLY_CENTS;
+                    cy = ny;
+                    cm = nm;
+                    covered += 1;
+                } else {
+                    break;
+                }
+            }
+            let level = if est == 0 {
+                "zero"
+            } else if est <= MONTHLY_CENTS {
+                "low"
+            } else {
+                "none"
+            };
+            (format!("{cy:04}-{cm:02}"), covered, level.to_string())
+        }
+    };
+
+    let current_mac_str = format_mac(current_mac);
+    let mac_mismatch = !profile.registered_mac.is_empty()
+        && !current_mac_str.is_empty()
+        && !profile.registered_mac.eq_ignore_ascii_case(&current_mac_str);
+
+    BillingView {
+        synced_balance_cents: profile.synced_balance_cents,
+        synced_date: profile.synced_date.clone(),
+        estimated_balance_cents: estimated,
+        paid_through,
+        remaining_months,
+        alert,
+        registered_mac: profile.registered_mac.clone(),
+        current_mac: current_mac_str,
+        mac_mismatch,
+    }
+}
+
+fn parse_signed_amount_after(s: &str) -> Option<i64> {
+    let mut rest = s;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(next) = trimmed
+            .strip_prefix(':')
+            .or_else(|| trimmed.strip_prefix('：'))
+            .or_else(|| trimmed.strip_prefix('¥'))
+            .or_else(|| trimmed.strip_prefix('￥'))
+            .or_else(|| trimmed.strip_prefix("RMB"))
+            .or_else(|| trimmed.strip_prefix("rmb"))
+            .or_else(|| trimmed.strip_prefix("人民币"))
+            .or_else(|| trimmed.strip_prefix('\t'))
+        {
+            rest = next;
+            continue;
+        }
+        rest = trimmed;
+        break;
+    }
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut end = 0;
+    if bytes[0] == b'-' || bytes[0] == b'+' {
+        end = 1;
+    }
+    let digits_start = end;
+    let mut dot_seen = false;
+    while end < bytes.len() {
+        let b = bytes[end];
+        if b.is_ascii_digit() {
+            end += 1;
+        } else if b == b'.' && !dot_seen {
+            dot_seen = true;
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    if end == digits_start {
+        return None;
+    }
+    let val = rest[..end].parse::<f64>().ok()?;
+    let cents = (val * 100.0).round() as i64;
+    if (-100_000..=10_000_000).contains(&cents) {
+        Some(cents)
+    } else {
+        None
+    }
+}
+
+fn find_delimited_mac(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 17 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 17 {
+        let sep = bytes[i + 2];
+        if sep != b':' && sep != b'-' {
+            continue;
+        }
+        let chunk = &bytes[i..i + 17];
+        let mut ok = true;
+        for group in 0..6 {
+            let base = group * 3;
+            if !chunk[base].is_ascii_hexdigit() || !chunk[base + 1].is_ascii_hexdigit() {
+                ok = false;
+                break;
+            }
+            if group < 5 && chunk[base + 2] != sep {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_hexdigit();
+            let next_ok = i + 17 == bytes.len() || !bytes[i + 17].is_ascii_hexdigit();
+            if prev_ok && next_ok {
+                if let Some(m) = normalize_mac(&s[i..i + 17]) {
+                    return Some(m);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_compact_mac(s: &str) -> Option<String> {
+    let bytes = s.as_bytes();
+    if bytes.len() < 12 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 12 {
+        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let next_ok = i + 12 == bytes.len() || !bytes[i + 12].is_ascii_alphanumeric();
+        if prev_ok
+            && next_ok
+            && bytes[i..i + 12].iter().all(|b| b.is_ascii_hexdigit())
+            && bytes[i..i + 12].iter().any(|b| b.is_ascii_alphabetic())
+        {
+            if let Some(m) = normalize_mac(&s[i..i + 12]) {
+                return Some(m);
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_portal_text(text: &str) -> ParsedPortalInfo {
+    let balance_keys = ["账户余额", "网费余额", "当前余额", "预存款", "余额", "balance", "fee"];
+    let mut balance_cents = None;
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        for key in balance_keys {
+            if let Some(idx) = lower.find(key) {
+                let tail_start = idx + key.len();
+                if let Some(c) = line
+                    .get(tail_start..)
+                    .and_then(parse_signed_amount_after)
+                    .or_else(|| lower.get(tail_start..).and_then(parse_signed_amount_after))
+                {
+                    balance_cents = Some(c);
+                    break;
+                }
+            }
+        }
+        if balance_cents.is_some() {
+            break;
+        }
+    }
+
+    let mut registered_mac = None;
+    for line in text.lines() {
+        let lower = line.to_lowercase();
+        if lower.contains("mac") || line.contains("物理地址") || line.contains("网卡") {
+            if let Some(m) = find_delimited_mac(line).or_else(|| find_compact_mac(line)) {
+                registered_mac = Some(m);
+                break;
+            }
+        }
+    }
+    if registered_mac.is_none() {
+        registered_mac = find_delimited_mac(text);
+    }
+
+    ParsedPortalInfo {
+        balance_cents,
+        registered_mac,
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -61,8 +404,24 @@ pub struct Config {
     pub manual_stop: bool,
     pub paused: bool,
     pub account_hint: String,
+    pub accounts: Vec<SavedAccount>,
+    pub active_account_id: String,
+    pub billing: BillingProfile,
 }
 impl Config {
+    pub fn sync_hint(&mut self) {
+        if self.accounts.is_empty() {
+            self.active_account_id.clear();
+            self.account_hint.clear();
+            return;
+        }
+        if !self.accounts.iter().any(|a| a.id == self.active_account_id) {
+            self.active_account_id = self.accounts[0].id.clone();
+        }
+        if let Some(active) = self.accounts.iter().find(|a| a.id == self.active_account_id) {
+            self.account_hint = active.hint.clone();
+        }
+    }
     pub fn startup(&self) -> bool {
         self.prefs.auto_login && !self.manual_stop && !self.paused && !self.account_hint.is_empty()
     }
@@ -161,10 +520,18 @@ pub struct Day {
     pub tx: u64,
 }
 #[derive(Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub days: Vec<Day>,
     pub quality: Vec<Quality>,
     pub events: Vec<Event>,
+    pub month_rx: u64,
+    pub month_tx: u64,
+    pub today_online_secs: u64,
+    pub week_online_secs: u64,
+    pub month_online_secs: u64,
+    pub week_drops: u64,
+    pub month_drops: u64,
 }
 #[derive(Clone, Serialize)]
 pub struct Event {
@@ -177,8 +544,13 @@ pub struct History {
     minute: i64,
     pending: Quality,
     day: String,
+    month_prefix: String,
     rx: u64,
     tx: u64,
+    month_rx: u64,
+    month_tx: u64,
+    pending_online_secs: u64,
+    pending_drops: u64,
     previous: Option<f64>,
     last_prune: i64,
 }
@@ -192,19 +564,48 @@ impl History {
         db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS traffic(day TEXT PRIMARY KEY,rx INTEGER NOT NULL,tx INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS events(at INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS quality(minute INTEGER PRIMARY KEY,ok INTEGER,miss INTEGER,ms REAL,pairs INTEGER,delta REAL);")?;
+            CREATE TABLE IF NOT EXISTS quality(minute INTEGER PRIMARY KEY,ok INTEGER,miss INTEGER,ms REAL,pairs INTEGER,delta REAL);
+            CREATE TABLE IF NOT EXISTS daily_stats(day TEXT PRIMARY KEY,online_secs INTEGER NOT NULL,drops INTEGER NOT NULL);")?;
+        let day = Local::now().date_naive().to_string();
+        let month_prefix = day[..7].to_string();
+        let month_start = format!("{month_prefix}-01");
+        let (month_rx, month_tx): (u64, u64) = db.query_row(
+            "SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM traffic WHERE day>=?",
+            [&month_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
         let mut h = Self {
             db,
             minute: Utc::now().timestamp() / 60,
             pending: Quality::default(),
-            day: Local::now().date_naive().to_string(),
+            day,
+            month_prefix,
             rx: 0,
             tx: 0,
+            month_rx,
+            month_tx,
+            pending_online_secs: 0,
+            pending_drops: 0,
             previous: None,
             last_prune: 0,
         };
         h.flush()?;
         Ok(h)
+    }
+    pub fn month_total(&self) -> u64 {
+        self.month_rx.saturating_add(self.month_tx)
+    }
+    pub fn add_online_secs(&mut self, secs: u64) {
+        if self.day != Local::now().date_naive().to_string() {
+            let _ = self.flush();
+        }
+        self.pending_online_secs = self.pending_online_secs.saturating_add(secs);
+    }
+    pub fn record_drop(&mut self) {
+        if self.day != Local::now().date_naive().to_string() {
+            let _ = self.flush();
+        }
+        self.pending_drops = self.pending_drops.saturating_add(1);
     }
     pub fn event(&self, kind: &str, detail: &str) -> rusqlite::Result<()> {
         self.db.execute(
@@ -235,15 +636,29 @@ impl History {
     }
     pub fn traffic(&mut self, rx: u64, tx: u64) -> rusqlite::Result<()> {
         let now = Utc::now().timestamp() / 60;
-        if self.minute != now || self.day != Local::now().date_naive().to_string() {
+        let today = Local::now().date_naive().to_string();
+        if self.minute != now || self.day != today {
             self.flush()?;
+        }
+        let prefix = &today[..7];
+        if self.month_prefix != prefix {
+            self.month_prefix = prefix.to_string();
+            self.month_rx = 0;
+            self.month_tx = 0;
         }
         self.rx = self.rx.saturating_add(rx);
         self.tx = self.tx.saturating_add(tx);
+        self.month_rx = self.month_rx.saturating_add(rx);
+        self.month_tx = self.month_tx.saturating_add(tx);
         Ok(())
     }
     pub fn has_pending(&self) -> bool {
-        self.rx > 0 || self.tx > 0 || self.pending.received > 0 || self.pending.missed > 0
+        self.rx > 0
+            || self.tx > 0
+            || self.pending.received > 0
+            || self.pending.missed > 0
+            || self.pending_online_secs > 0
+            || self.pending_drops > 0
     }
     pub fn flush(&mut self) -> rusqlite::Result<bool> {
         let now = Utc::now().timestamp() / 60;
@@ -258,6 +673,10 @@ impl History {
             tx.execute("INSERT INTO traffic VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET rx=rx+excluded.rx,tx=tx+excluded.tx",
             params![self.day,self.rx,self.tx])?;
         }
+        if self.pending_online_secs + self.pending_drops > 0 {
+            tx.execute("INSERT INTO daily_stats VALUES(?,?,?) ON CONFLICT(day) DO UPDATE SET online_secs=online_secs+excluded.online_secs,drops=drops+excluded.drops",
+            params![self.day,self.pending_online_secs,self.pending_drops])?;
+        }
         let q = &self.pending;
         if q.received + q.missed > 0 {
             tx.execute("INSERT INTO quality VALUES(?,?,?,?,?,?) ON CONFLICT(minute) DO UPDATE SET
@@ -267,10 +686,9 @@ impl History {
         if prune {
             tx.execute("DELETE FROM quality WHERE minute<?", [now - 1439])?;
             tx.execute("DELETE FROM events WHERE at<?", [(now - 30 * 1440) * 60])?;
-            tx.execute(
-                "DELETE FROM traffic WHERE day<?",
-                [(Local::now().date_naive() - Days::new(29)).to_string()],
-            )?;
+            let cutoff = (Local::now().date_naive() - Days::new(35)).to_string();
+            tx.execute("DELETE FROM traffic WHERE day<?", [&cutoff])?;
+            tx.execute("DELETE FROM daily_stats WHERE day<?", [&cutoff])?;
         }
         tx.commit()?;
         if prune {
@@ -280,12 +698,17 @@ impl History {
         self.minute = now;
         self.rx = 0;
         self.tx = 0;
+        self.pending_online_secs = 0;
+        self.pending_drops = 0;
         self.pending = Quality::default();
         Ok(true)
     }
     pub fn report(&self) -> rusqlite::Result<Report> {
         let mut out = Report::default();
         let today = Local::now().date_naive();
+        let today_str = today.to_string();
+        let week_start = (today - Days::new(6)).to_string();
+        let month_start = format!("{}-01", &today_str[..7]);
         for i in (0..7).rev() {
             let date = (today - Days::new(i)).to_string();
             let (mut rx, mut tx): (u64, u64) = self.db.query_row(
@@ -299,6 +722,38 @@ impl History {
             }
             out.days.push(Day { date, rx, tx });
         }
+        out.month_rx = self.month_rx;
+        out.month_tx = self.month_tx;
+        let (t_on, _t_drops): (u64, u64) = self.db.query_row(
+            "SELECT COALESCE(SUM(online_secs),0),COALESCE(SUM(drops),0) FROM daily_stats WHERE day=?",
+            [&today_str],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (w_on, w_drops): (u64, u64) = self.db.query_row(
+            "SELECT COALESCE(SUM(online_secs),0),COALESCE(SUM(drops),0) FROM daily_stats WHERE day>=?",
+            [&week_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (m_on, m_drops): (u64, u64) = self.db.query_row(
+            "SELECT COALESCE(SUM(online_secs),0),COALESCE(SUM(drops),0) FROM daily_stats WHERE day>=?",
+            [&month_start],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let add_today = if self.day == today_str {
+            self.pending_online_secs
+        } else {
+            0
+        };
+        let add_drops = if self.day == today_str {
+            self.pending_drops
+        } else {
+            0
+        };
+        out.today_online_secs = t_on.saturating_add(add_today);
+        out.week_online_secs = w_on.saturating_add(add_today);
+        out.month_online_secs = m_on.saturating_add(add_today);
+        out.week_drops = w_drops.saturating_add(add_drops);
+        out.month_drops = m_drops.saturating_add(add_drops);
         let start = Utc::now().timestamp() / 60 - 1439;
         out.quality = vec![Quality::default(); 24];
         let mut stmt=self.db.prepare("SELECT (minute-?1)/60 AS bucket,sum(ok),sum(miss),sum(ms),sum(pairs),sum(delta) FROM quality
@@ -333,10 +788,14 @@ impl History {
     }
     pub fn clear(&mut self) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute_batch("DELETE FROM events;DELETE FROM traffic;DELETE FROM quality;")?;
+        tx.execute_batch("DELETE FROM events;DELETE FROM traffic;DELETE FROM quality;DELETE FROM daily_stats;")?;
         tx.commit()?;
         self.rx = 0;
         self.tx = 0;
+        self.month_rx = 0;
+        self.month_tx = 0;
+        self.pending_online_secs = 0;
+        self.pending_drops = 0;
         self.pending = Quality::default();
         self.previous = None;
         Ok(())
@@ -373,6 +832,90 @@ mod tests {
         let r = h.report().unwrap();
         assert_eq!(r.days.last().unwrap().rx, 0);
         assert_eq!(r.quality.last().unwrap().received, 0);
+    }
+    #[test]
+    fn jlu_billing_skips_feb_and_july_free_months() {
+        let p = BillingProfile {
+            synced_balance_cents: Some(6000),
+            synced_date: "2026-12-30".into(),
+            registered_mac: "AA:BB:CC:DD:EE:FF".into(),
+        };
+        let d0 = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+        let v0 = estimate_billing(&p, None, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff], d0);
+        assert_eq!(v0.estimated_balance_cents, Some(6000));
+        assert_eq!(v0.paid_through, "2027-04");
+        assert_eq!(v0.remaining_months, 4);
+        assert_eq!(v0.alert, "none");
+        assert!(!v0.mac_mismatch);
+
+        let d_feb = NaiveDate::from_ymd_opt(2027, 2, 15).unwrap();
+        let v_feb = estimate_billing(&p, None, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x00], d_feb);
+        assert_eq!(v_feb.estimated_balance_cents, Some(4000));
+        assert!(v_feb.mac_mismatch);
+
+        let d_aug = NaiveDate::from_ymd_opt(2027, 8, 5).unwrap();
+        let v_aug = estimate_billing(&p, None, [0; 6], d_aug);
+        assert_eq!(v_aug.estimated_balance_cents, Some(-6000));
+        assert_eq!(v_aug.alert, "arrears");
+        assert_eq!(v_aug.remaining_months, 0);
+    }
+    #[test]
+    fn portal_text_parser_extracts_balance_and_mac() {
+        let sample = "姓名：示例\n账户余额：60.00 元\n登记MAC地址：aa-bb-cc-dd-ee-ff\n";
+        let info = parse_portal_text(sample);
+        assert_eq!(info.balance_cents, Some(6000));
+        assert_eq!(info.registered_mac.as_deref(), Some("AA:BB:CC:DD:EE:FF"));
+
+        let neg = "当前余额: -20元\n网卡物理地址: 00112233aabb";
+        let info2 = parse_portal_text(neg);
+        assert_eq!(info2.balance_cents, Some(-2000));
+        assert_eq!(info2.registered_mac.as_deref(), Some("00:11:22:33:AA:BB"));
+
+        let empty = parse_portal_text("无关文本 2026-12-30 123456");
+        assert_eq!(empty.balance_cents, None);
+        assert_eq!(empty.registered_mac, None);
+    }
+    #[test]
+    fn monthly_stats_and_accounts_work() {
+        let mut h = History::open(None).unwrap();
+        h.traffic(100, 50).unwrap();
+        h.add_online_secs(45);
+        h.record_drop();
+        h.flush().unwrap();
+        h.traffic(20, 10).unwrap();
+        h.add_online_secs(15);
+        h.record_drop();
+        let r = h.report().unwrap();
+        assert_eq!((r.month_rx, r.month_tx), (120, 60));
+        assert_eq!((r.today_online_secs, r.week_online_secs, r.week_drops), (60, 60, 2));
+        h.flush().unwrap();
+        let r2 = h.report().unwrap();
+        assert_eq!((r2.month_rx, r2.today_online_secs, r2.week_drops), (120, 60, 2));
+        h.clear().unwrap();
+        let r3 = h.report().unwrap();
+        assert_eq!((r3.month_rx, r3.today_online_secs, r3.week_drops), (0, 0, 0));
+
+        let mut p = Preferences::default();
+        assert_eq!(p.resolved_server(), (crate::auth::CAMPUS, crate::auth::PORT));
+        p.server_ip = "bad-ip".into();
+        assert!(p.validate().is_err());
+        p.server_ip = "10.100.61.9".into();
+        p.server_port = 61441;
+        p.quota_gb = 100;
+        assert!(p.validate().is_ok());
+        assert_eq!(p.resolved_server(), (Ipv4Addr::new(10, 100, 61, 9), 61441));
+
+        let mut c = Config::default();
+        let id = account_id("Alice");
+        assert_eq!(id, account_id(" alice "));
+        c.accounts.push(SavedAccount {
+            id: id.clone(),
+            hint: mask("Alice"),
+            label: "宿舍".into(),
+        });
+        c.sync_hint();
+        assert_eq!(c.active_account_id, id);
+        assert_eq!(c.account_hint, mask("Alice"));
     }
     #[test]
     fn manual_and_pause_override_startup() {
