@@ -9,6 +9,8 @@ public enum AppThemeMode
     Dark
 }
 
+public enum AppAccent { Blue, Teal, Violet }
+
 public enum AuthProviderMode
 {
     JluDrcom,
@@ -22,6 +24,8 @@ public sealed record AppSettings
     public int SchemaVersion { get; init; } = CurrentSchemaVersion;
     public string? SelectedAdapterGuid { get; init; }
     public AppThemeMode ThemeMode { get; init; } = AppThemeMode.System;
+    public AppAccent Accent { get; init; }
+    public bool CompactHome { get; init; }
     public bool AutoStart { get; init; }
     public bool StartMinimizedToTray { get; init; }
     public bool ManuallyDisconnected { get; init; }

@@ -100,7 +100,7 @@ public partial class App : System.Windows.Application
             if (initial.Isolated) _checkFolder = Directory.CreateTempSubdirectory("JluWindowCheck-").FullName;
             var paths = new AppPaths(_checkFolder, _checkFolder);
             _client = new DesktopClient(wire, initial);
-            AppThemeService.Apply(initial.Settings.ThemeMode);
+            AppThemeService.Apply(initial.Settings.ThemeMode, initial.Settings.Accent);
             var services = new ServiceCollection();
             services.AddSingleton<IAppPaths>(paths);
             services.AddSingleton<ISettingsStore>(_client);

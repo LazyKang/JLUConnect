@@ -416,6 +416,24 @@ public sealed class InfrastructureTests : IDisposable
     }
 
     [Fact]
+    public void LauncherRejectsSplitBuildUntilBackgroundComponentsArePresent()
+    {
+        const string id = "0.4.0-build";
+        var dir = Directory.CreateDirectory(Path.Combine(_tempRoot, "builds", id)).FullName;
+        File.WriteAllText(Path.Combine(_tempRoot, "active.txt"), id);
+        foreach (var file in new[] { "JLUConnect.App.exe", "JLUConnect.App.dll", "JLUConnect.App.deps.json",
+            "JLUConnect.App.runtimeconfig.json", "JLUConnect.Core.dll", "JLUConnect.Infrastructure.dll", "Wpf.Ui.dll", "e_sqlite3.dll" })
+            File.WriteAllText(Path.Combine(dir, file), "fixture");
+        foreach (var file in new[] { "JLUConnect.Agent.exe", "JLUConnect.Agent.dll", "JLUConnect.Agent.deps.json",
+            "JLUConnect.Agent.runtimeconfig.json", "Serilog.Extensions.Logging.dll" })
+        {
+            Assert.Null(LocalInstallation.Resolve(_tempRoot, "active.txt"));
+            File.WriteAllText(Path.Combine(dir, file), "fixture");
+        }
+        Assert.Equal(dir, LocalInstallation.Resolve(_tempRoot, "active.txt"));
+    }
+
+    [Fact]
     public void AutoStart_UsesFixedLauncherOnlyForManagedDesktopBuilds()
     {
         var folder = Directory.CreateDirectory(Path.Combine(_tempRoot, "builds", "0.3.0-1")).FullName;

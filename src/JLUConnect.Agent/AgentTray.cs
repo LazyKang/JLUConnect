@@ -52,7 +52,7 @@ internal sealed class AgentTray : ApplicationContext
         runtime.Coordinator.NotificationRaised += Notify;
         runtime.Monitor.SampleCollected += OnSample;
         SystemEvents.PowerModeChanged += PowerChanged;
-        SystemEvents.SessionEnded += SessionEnded;
+        SystemEvents.SessionEnding += SessionEnding;
         SystemEvents.UserPreferenceChanged += ThemeChanged;
         _clock.Tick += (_, _) => CheckReminder();
         _clock.Start();
@@ -130,7 +130,11 @@ internal sealed class AgentTray : ApplicationContext
     {
         if (e.Mode is PowerModes.Resume or PowerModes.Suspend) _ = PowerAsync(e.Mode == PowerModes.Resume);
     }
-    private void SessionEnded(object sender, SessionEndedEventArgs e) => _ = PowerAsync(false);
+    private void SessionEnding(object sender, SessionEndingEventArgs e)
+    {
+        // Give the running session a bounded opportunity to sign out while Windows is ending this session.
+        if (!e.Cancel && !_closing) PowerAsync(false).GetAwaiter().GetResult();
+    }
     private async Task PowerAsync(bool resume)
     {
         if (_closing) return;
@@ -167,7 +171,7 @@ internal sealed class AgentTray : ApplicationContext
         {
             _closing = _disposed = true;
             SystemEvents.PowerModeChanged -= PowerChanged;
-            SystemEvents.SessionEnded -= SessionEnded;
+            SystemEvents.SessionEnding -= SessionEnding;
             SystemEvents.UserPreferenceChanged -= ThemeChanged;
             _runtime.Coordinator.SnapshotChanged -= OnSnapshot;
             _runtime.Coordinator.NotificationRaised -= Notify;

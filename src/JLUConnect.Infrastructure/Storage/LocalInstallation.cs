@@ -45,7 +45,16 @@ internal static class LocalInstallation
                 "JLUConnect.App.deps.json", "JLUConnect.Core.dll", "JLUConnect.Infrastructure.dll", "Wpf.Ui.dll", "e_sqlite3.dll" })
             {
                 var info = new FileInfo(Path.Combine(dir, item));
-                if (!info.Exists || info.Length == 0) return null;
+                if (!info.Exists || info.Length == 0 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            }
+            if (Version.TryParse(id.Split('-')[0], out var version) && version >= new Version(0, 4, 0))
+            {
+                foreach (var item in new[] { "JLUConnect.Agent.exe", "JLUConnect.Agent.dll", "JLUConnect.Agent.deps.json",
+                    "JLUConnect.Agent.runtimeconfig.json", "Serilog.Extensions.Logging.dll" })
+                {
+                    var info = new FileInfo(Path.Combine(dir, item));
+                    if (!info.Exists || info.Length == 0 || info.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+                }
             }
             return dir;
         }

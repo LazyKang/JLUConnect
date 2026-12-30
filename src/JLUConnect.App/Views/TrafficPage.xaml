@@ -3,7 +3,8 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
       xmlns:controls="clr-namespace:JLUConnect.App.Controls"
-      Title="流量">
+      Title="流量" Background="{DynamicResource Surface}" Foreground="{DynamicResource Ink}" UseLayoutRounding="True"
+      FontFamily="Segoe UI Variable Text, Microsoft YaHei UI">
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="24,12,24,24">
             <!-- Header (Grid, never DockPanel) -->

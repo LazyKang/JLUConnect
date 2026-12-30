@@ -1,0 +1,14 @@
+target/
+frontend/node_modules/
+frontend/dist/
+src-tauri/gen/
+*.local
+*.pdb
+*.tmp
+*.log
+*.sqlite*
+*.db*
+data/
+out/
+tools/
+

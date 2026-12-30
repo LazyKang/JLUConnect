@@ -99,8 +99,11 @@ public sealed partial class HomeViewModel : ObservableObject, IDisposable
     [ObservableProperty] private string _accountBadgeCaption = string.Empty;
     [ObservableProperty] private IReadOnlyList<TrafficSample> _samples = [];
 
+    [ObservableProperty] private bool _compactHome;
+
     public void RefreshCredentialState()
     {
+        CompactHome = _settingsStore.Current.CompactHome;
         if (IsSimulation)
         {
             AccountBadgeCaption = "";

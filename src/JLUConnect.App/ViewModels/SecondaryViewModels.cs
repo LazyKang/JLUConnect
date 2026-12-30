@@ -345,6 +345,7 @@ public sealed partial class AccountViewModel : ObservableObject
     }
 }
 
+public sealed record AccentOption(AppAccent Color, string Label);
 public sealed record ThemeOption(AppThemeMode Mode, string Label);
 public sealed record RetentionOption(int Days, string Label);
 
@@ -405,6 +406,8 @@ public sealed partial class SettingsViewModel : ObservableObject
         AutoReconnect = s.AutoReconnect;
         ReconnectAfterWake = s.ReconnectAfterWake;
         ShowNotifications = s.ShowNotifications;
+        CompactHome = s.CompactHome;
+        SelectedAccentOption = AccentOptions.FirstOrDefault(a => a.Color == s.Accent) ?? AccentOptions[0];
         ShowTraySpeed = s.ShowTraySpeed;
         QuietInFullScreen = s.QuietInFullScreen;
         EnableWindowHotkey = s.EnableWindowHotkey;
@@ -430,6 +433,10 @@ public sealed partial class SettingsViewModel : ObservableObject
     [ObservableProperty] private bool _autoReconnect;
     [ObservableProperty] private bool _reconnectAfterWake;
     [ObservableProperty] private bool _showNotifications;
+    public IReadOnlyList<AccentOption> AccentOptions { get; } =
+        [new(AppAccent.Blue, "吉大蓝"), new(AppAccent.Teal, "青绿"), new(AppAccent.Violet, "紫罗兰")];
+    [ObservableProperty] private AccentOption _selectedAccentOption;
+    [ObservableProperty] private bool _compactHome;
     [ObservableProperty] private bool _showTraySpeed;
     [ObservableProperty] private bool _quietInFullScreen;
     [ObservableProperty] private bool _enableWindowHotkey;
@@ -499,7 +506,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     private async Task ClearHistoryAsync()
     {
         var confirm = System.Windows.MessageBox.Show(
-            "确定要清空全部本地流量统计与连接事件记录吗？此操作无法撤销。",
+            "确定要清空全部本地流量、连接质量和事件记录吗？此操作无法撤销。",
             "清空历史记录",
             System.Windows.MessageBoxButton.YesNo,
             System.Windows.MessageBoxImage.Question);
@@ -572,10 +579,19 @@ public sealed partial class SettingsViewModel : ObservableObject
     partial void OnHistoryRetentionDaysChanged(int value) =>
         SaveToggle(s => s with { HistoryRetentionDays = Math.Clamp(value, 1, 365) });
 
+    partial void OnCompactHomeChanged(bool value) => SaveToggle(s => s with { CompactHome = value });
+
+    partial void OnSelectedAccentOptionChanged(AccentOption value)
+    {
+        if (_initializing || value is null) return;
+        AppThemeService.Apply(SelectedThemeOption.Mode, value.Color);
+        SaveToggle(s => s with { Accent = value.Color });
+    }
+
     partial void OnSelectedThemeOptionChanged(ThemeOption value)
     {
         if (_initializing || value is null) return;
-        AppThemeService.Apply(value.Mode);
+        AppThemeService.Apply(value.Mode, SelectedAccentOption.Color);
         SaveToggle(s => s with { ThemeMode = value.Mode });
     }
 
@@ -610,10 +626,15 @@ public sealed partial class SettingsViewModel : ObservableObject
             new SymbolIcon(SymbolRegular.CheckmarkCircle24), TimeSpan.FromSeconds(2.5));
     }
 
-    private void SaveToggle(Func<AppSettings, AppSettings> updater)
+    private async void SaveToggle(Func<AppSettings, AppSettings> updater)
     {
         if (_initializing) return;
-        _ = _settingsStore.UpdateAsync(updater);
+        try { await _settingsStore.UpdateAsync(updater); }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            _snackbar.Show("设置未保存", "请重新打开窗口，检查后台和数据目录。", ControlAppearance.Danger,
+                new SymbolIcon(SymbolRegular.Warning24), TimeSpan.FromSeconds(4));
+        }
     }
 
     private void LoadAdapters()

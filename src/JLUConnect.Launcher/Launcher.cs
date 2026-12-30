@@ -22,7 +22,9 @@ internal static class Launcher
         try
         {
             if (selected is null) throw new IOException("未找到完整的吉连版本，请重新执行本地更新。");
-            var start = new ProcessStartInfo(Path.Combine(selected, "JLUConnect.App.exe"))
+            var hasAgent = Version.TryParse(Path.GetFileName(selected).Split('-')[0], out var version)
+                && version >= new Version(0, 4, 0);
+            var start = new ProcessStartInfo(Path.Combine(selected, hasAgent ? "JLUConnect.Agent.exe" : "JLUConnect.App.exe"))
             {
                 UseShellExecute = false,
                 WorkingDirectory = selected

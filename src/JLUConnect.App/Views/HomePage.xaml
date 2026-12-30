@@ -15,10 +15,31 @@
             </DockPanel>
 
             <Border CornerRadius="14" Background="{StaticResource SchoolSky}" ClipToBounds="True">
-                <Grid MinHeight="154">
+                <Grid>
+                    <Grid.Style>
+                        <Style TargetType="Grid">
+                            <Setter Property="MinHeight" Value="154"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding CompactHome}" Value="True">
+                                    <Setter Property="MinHeight" Value="0"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Grid.Style>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
-                    <controls:CampusView Grid.Column="1" Margin="0,4,9,1" MaxHeight="155"/>
-                    <StackPanel Margin="23,16,2,17" VerticalAlignment="Center">
+                    <controls:CampusView Visibility="{Binding CompactHome, Converter={StaticResource InvBoolToVis}}" Grid.Column="1" Margin="0,4,9,1" MaxHeight="155"/>
+                    <StackPanel VerticalAlignment="Center">
+                        <StackPanel.Style>
+                            <Style TargetType="StackPanel">
+                                <Setter Property="Margin" Value="23,16,2,17"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CompactHome}" Value="True">
+                                        <Setter Property="Margin" Value="18,9,18,9"/>
+                                        <Setter Property="Grid.ColumnSpan" Value="2"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </StackPanel.Style>
                         <StackPanel Orientation="Horizontal">
                             <Border Width="24" Height="24" CornerRadius="12" Background="#2CFFFFFF">
                                 <ui:SymbolIcon Symbol="{Binding StateIcon}" FontSize="16" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center"/>
@@ -109,7 +130,18 @@
                             <TextBlock Style="{StaticResource Data}" Margin="0,3,0,0" Text="{Binding HeartbeatRttText}" Foreground="{DynamicResource Ink}"/>
                         </StackPanel>
                     </Grid>
-                    <controls:LiveTrafficChart Height="118" Samples="{Binding Samples}" WindowSeconds="60" AutomationProperties.Name="最近 60 秒的下载与上传速率"/>
+                    <controls:LiveTrafficChart Samples="{Binding Samples}" WindowSeconds="60" AutomationProperties.Name="最近 60 秒的下载与上传速率">
+                        <controls:LiveTrafficChart.Style>
+                            <Style TargetType="controls:LiveTrafficChart">
+                                <Setter Property="Height" Value="118"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding CompactHome}" Value="True">
+                                        <Setter Property="Height" Value="64"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </controls:LiveTrafficChart.Style>
+                    </controls:LiveTrafficChart>
                 </StackPanel>
             </Border>
 

@@ -242,7 +242,33 @@ public sealed class WindowTests
                         Render(home, 780, 850, $"login-{theme}");
                         FillExample(vm);
                         Render(home, 780, 712, $"home-{theme}");
-                        Render(home, 590, 558, $"compact-{theme}");
+                        vm.CompactHome = true;
+                        Render(home, 590, 580, $"compact-{theme}");
+                        var trafficPage = sp.GetRequiredService<TrafficPage>();
+                        var traffic = (TrafficViewModel)trafficPage.DataContext;
+                        var slots = Enumerable.Range(0,24).Select(i => new QualitySlot(DateTimeOffset.UtcNow.AddHours(i-23),
+                            180, i == 7 || i == 15 ? 2 : 0, (new[] { 11, 12, 9, 11, 14, 12, 13, 32, 21, 17, 10, 8, 9, 12, 15, 27, 16, 14, 12, 15, 17, 15, 12, 11 })[i]*180, 179, 360)).ToArray();
+                        traffic.ShowQuality(slots, true);
+                        traffic.LastUpdatedText = "界面预览 · 以下为模拟数据";
+                        traffic.SessionTotalText = "1.2 GB";
+                        traffic.SessionBreakdownText = "↓ 1.0 GB  ·  ↑ 0.2 GB";
+                        traffic.TodayTotalText = "3.6 GB";
+                        traffic.TodayBreakdownText = "↓ 3.0 GB  ·  ↑ 0.6 GB";
+                        traffic.WeekTotalText = "25.2 GB";
+                        traffic.WeekBreakdownText = "↓ 21 GB  ·  ↑ 4.2 GB";
+                        traffic.DailySummaries = new[] { 2, 4, 3, 1, 6, 2, 3 }.Select((n,i) =>
+                            new DailyTrafficSummary(DateOnly.FromDateTime(DateTime.Today).AddDays(i-6),
+                                n * 1073741824L, n * 1073741824L / 5)).ToArray();
+                        var now = DateTimeOffset.Now.AddMinutes(-20);
+                        ConnectionEventRecord Ev(int sec, string kind, string detail) =>
+                            new(now.AddSeconds(sec), kind, "", null, null, detail);
+                        ConnectionEventRecord[] recent = [Ev(12,"Connected","Simulated"),
+                            Ev(9,"Retry","第 1 次自动重试"), Ev(0,"NetworkLost","有线链路断开"), Ev(-4000,"Connected","Simulated")];
+                        traffic.LastRecovery = TrafficViewModel.DescribeLastRecovery(recent);
+                        traffic.Events.Clear();
+                        foreach (var ev in recent) traffic.Events.Add(TrafficViewModel.MapEventRow(ev));
+                        traffic.HasEvents = true;
+                        Render(trafficPage, 780, 892, $"quality-{theme}");
                     }
                 }
                 finally

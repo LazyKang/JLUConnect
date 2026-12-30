@@ -150,6 +150,23 @@
                           Width="140" />
             </ui:CardControl>
 
+            <ui:CardControl Icon="{ui:SymbolIcon Color24}" Margin="0,0,0,6">
+                <ui:CardControl.Header>
+                    <TextBlock Text="按钮与链接强调色" FontSize="13.5" FontWeight="Medium" />
+                </ui:CardControl.Header>
+                <ComboBox ItemsSource="{Binding AccentOptions}" SelectedItem="{Binding SelectedAccentOption}"
+                          DisplayMemberPath="Label" Width="140"/>
+            </ui:CardControl>
+            <ui:CardControl Icon="{ui:SymbolIcon Home24}" Margin="0,0,0,6">
+                <ui:CardControl.Header>
+                    <StackPanel>
+                        <TextBlock Text="紧凑首页" FontSize="13.5" FontWeight="Medium"/>
+                        <TextBlock Text="收起校园插画，缩短速率图表，适合小屏幕" FontSize="12" Opacity="0.65"/>
+                    </StackPanel>
+                </ui:CardControl.Header>
+                <ui:ToggleSwitch IsChecked="{Binding CompactHome}" OffContent="关" OnContent="开"/>
+            </ui:CardControl>
+
             <!-- Section: Data & About -->
             <TextBlock Text="数据与关于" Style="{StaticResource SectionHeadingStyle}" />
 

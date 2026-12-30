@@ -14,7 +14,7 @@ public static class AppThemeService
 
     public static bool IsDark { get; private set; }
 
-    public static void Apply(AppThemeMode mode)
+    public static void Apply(AppThemeMode mode, AppAccent palette = AppAccent.Blue)
     {
         var resolved = mode switch
         {
@@ -29,9 +29,15 @@ public static class AppThemeService
         IsDark = dark;
 
         ApplicationThemeManager.Apply(resolved, WindowBackdropType.Mica, updateAccent: false);
-        var accent = dark
-            ? Media.Color.FromRgb(59, 130, 246)  // #3B82F6 (high-contrast JLU Blue on dark)
-            : Media.Color.FromRgb(0, 82, 165);   // #0052A5 (classic JLU Blue on light)
+        var accent = (palette, dark) switch
+        {
+            (AppAccent.Teal, true) => Media.Color.FromRgb(51, 204, 179),
+            (AppAccent.Teal, false) => Media.Color.FromRgb(0, 112, 102),
+            (AppAccent.Violet, true) => Media.Color.FromRgb(172, 149, 254),
+            (AppAccent.Violet, false) => Media.Color.FromRgb(104, 65, 181),
+            (_, true) => Media.Color.FromRgb(59, 130, 246),
+            _ => Media.Color.FromRgb(0, 82, 165)
+        };
         ApplicationAccentColorManager.Apply(accent, resolved);
 
         var res = System.Windows.Application.Current?.Resources;
@@ -41,7 +47,7 @@ public static class AppThemeService
             SetBrush(res, "Surface", dark ? Media.Color.FromRgb(19, 29, 45) : Media.Color.FromRgb(242, 245, 250));
             SetBrush(res, "Ink", dark ? Media.Color.FromRgb(235, 242, 255) : Media.Color.FromRgb(18, 36, 62));
             SetBrush(res, "InkMuted", dark ? Media.Color.FromRgb(172, 192, 216) : Media.Color.FromRgb(81, 100, 125));
-            SetBrush(res, "LinkInk", dark ? Media.Color.FromRgb(128, 192, 255) : Media.Color.FromRgb(23, 92, 192));
+            SetBrush(res, "LinkInk", palette != AppAccent.Blue ? accent : dark ? Media.Color.FromRgb(128, 192, 255) : Media.Color.FromRgb(23, 92, 192));
             SetBrush(res, "AppAccentBrush", accent);
             SetBrush(res, "AppTealBrush", dark ? Media.Color.FromRgb(45, 212, 191) : Media.Color.FromRgb(13, 148, 136));
             SetBrush(res, "AppMutedTextBrush", dark ? Media.Color.FromArgb(180, 226, 232, 240) : Media.Color.FromArgb(165, 51, 65, 85));

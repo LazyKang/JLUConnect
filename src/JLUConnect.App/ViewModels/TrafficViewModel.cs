@@ -226,6 +226,7 @@ public sealed partial class TrafficViewModel : ObservableObject, IDisposable
         bool online = false;
         DateTimeOffset? lost = null;
         int attempts = 0;
+        string reason = "连接中断";
         string result = "近期未记录到完整的掉线与恢复过程";
         foreach (var ev in events.Reverse())
         {
@@ -237,14 +238,24 @@ public sealed partial class TrafficViewModel : ObservableObject, IDisposable
                         var span = ev.Timestamp - t;
                         var duration = span.TotalMinutes < 1 ? $"{Math.Ceiling(span.TotalSeconds)} 秒" :
                             $"{(int)span.TotalMinutes} 分 {span.Seconds} 秒";
-                        result = $"最近恢复  ·  {t.ToLocalTime():MM-dd HH:mm:ss} 中断，{ev.Timestamp.ToLocalTime():HH:mm:ss} 恢复，历时 {duration}，自动重试 {attempts} 次";
+                        result = $"最近恢复  ·  {t.ToLocalTime():MM-dd HH:mm:ss} {reason}，{ev.Timestamp.ToLocalTime():HH:mm:ss} 恢复，历时 {duration}，自动重试 {attempts} 次";
                     }
                     online = true;
                     lost = null;
                     attempts = 0;
                     break;
                 case "Failure" or "NetworkLost" when online:
-                    lost ??= ev.Timestamp;
+                    if (lost is null)
+                    {
+                        lost = ev.Timestamp;
+                        reason = ev.EventType == "NetworkLost" ? "有线网络中断" : ev.State switch
+                        {
+                            "HeartbeatTimeout" => "心跳超时",
+                            "NetworkTimeout" => "网络超时",
+                            "KickedByOtherDevice" => "其他设备登录",
+                            _ => "认证中断"
+                        };
+                    }
                     break;
                 case "Retry" when lost.HasValue: attempts++; break;
                 case "Disconnect" or "Suspend" or "AdapterChanged" or "ModeChanged":
@@ -257,7 +268,7 @@ public sealed partial class TrafficViewModel : ObservableObject, IDisposable
         return result;
     }
 
-    private static ConnectionEventRow MapEventRow(ConnectionEventRecord ev)
+    internal static ConnectionEventRow MapEventRow(ConnectionEventRecord ev)
     {
         var (typeLabel, fg, bg) = ev.EventType switch
         {
@@ -280,6 +291,7 @@ public sealed partial class TrafficViewModel : ObservableObject, IDisposable
         {
             "Real" => "校园网认证成功", "Simulated" => "模拟会话已建立",
             "Manual" => "手动断开连接", "System" => "系统断开连接",
+            "JluDrcom" => "切换到校园网认证", "Mock" => "切换到模拟会话",
             _ when ev.EventType == "AdapterChanged" => "已重新选择有线网卡",
             _ => detail
         };

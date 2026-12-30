@@ -145,6 +145,8 @@ internal sealed class AgentRuntime : IAsyncDisposable
     {
         SelectedAdapterGuid = requested.SelectedAdapterGuid,
         ThemeMode = requested.ThemeMode,
+        Accent = requested.Accent,
+        CompactHome = requested.CompactHome,
         AutoStart = requested.AutoStart,
         StartMinimizedToTray = requested.StartMinimizedToTray,
         AutoConnectOnStartup = requested.AutoConnectOnStartup,
