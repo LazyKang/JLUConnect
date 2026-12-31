@@ -94,6 +94,8 @@ pub fn account_id(name: &str) -> String {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BillingProfile {
+    pub source: String,
+    pub synced_at: i64,
     pub synced_balance_cents: Option<i64>,
     pub synced_date: String,
     pub registered_mac: String,
@@ -102,6 +104,10 @@ pub struct BillingProfile {
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BillingView {
+    pub source: &'static str,
+    pub synced_at: i64,
+    pub stale: bool,
+    pub gateway_stale: bool,
     pub synced_balance_cents: Option<i64>,
     pub synced_date: String,
     pub estimated_balance_cents: Option<i64>,
@@ -182,7 +188,7 @@ pub fn estimate_billing(
                 y = ny;
                 m = nm;
                 if !is_free_month(m) {
-                    bal -= MONTHLY_CENTS;
+                    bal = bal.saturating_sub(MONTHLY_CENTS);
                 }
                 steps += 1;
             }
@@ -234,7 +240,25 @@ pub fn estimate_billing(
             .registered_mac
             .eq_ignore_ascii_case(&current_mac_str);
 
+    let source = if gateway_balance_cents.is_some() {
+        "gateway"
+    } else if profile.synced_balance_cents.is_none() {
+        "none"
+    } else {
+        match profile.source.as_str() {
+            "portal" => "portal",
+            "manual" => "manual",
+            _ => "legacy",
+        }
+    };
+    let stale = !matches!(source, "gateway" | "none")
+        && NaiveDate::parse_from_str(&profile.synced_date, "%Y-%m-%d")
+            .map_or(true, |d| !(0..=30).contains(&(today - d).num_days()));
     BillingView {
+        source,
+        synced_at: profile.synced_at,
+        stale,
+        gateway_stale: false,
         synced_balance_cents: profile.synced_balance_cents,
         synced_date: profile.synced_date.clone(),
         estimated_balance_cents: estimated,
@@ -645,6 +669,7 @@ impl History {
             CREATE TABLE IF NOT EXISTS traffic(day TEXT PRIMARY KEY,rx INTEGER NOT NULL,tx INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS events(at INTEGER NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS quality(minute INTEGER PRIMARY KEY,ok INTEGER,miss INTEGER,ms REAL,pairs INTEGER,delta REAL);
+            CREATE TABLE IF NOT EXISTS speed_tests(id INTEGER PRIMARY KEY, result TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS daily_stats(day TEXT PRIMARY KEY,online_secs INTEGER NOT NULL,drops INTEGER NOT NULL);")?;
         let day = Local::now().date_naive().to_string();
         let month_prefix = day[..7].to_string();
@@ -866,10 +891,31 @@ impl History {
             .collect::<Result<_, _>>()?;
         Ok(out)
     }
+    pub fn save_speed(&mut self, result: &crate::speed::Measurement) -> rusqlite::Result<()> {
+        let tx = self.db.transaction()?;
+        let raw = serde_json::to_string(result)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        tx.execute("INSERT INTO speed_tests(result) VALUES(?)", [raw])?;
+        tx.execute("DELETE FROM speed_tests WHERE id NOT IN (SELECT id FROM speed_tests ORDER BY id DESC LIMIT 10)",[])?;
+        tx.commit()
+    }
+    pub fn speed_history(&self) -> rusqlite::Result<Vec<crate::speed::Measurement>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT result FROM speed_tests ORDER BY id DESC LIMIT 10")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut history = Vec::new();
+        for raw in rows {
+            if let Ok(test) = serde_json::from_str(&raw?) {
+                history.push(test);
+            }
+        }
+        Ok(history)
+    }
     pub fn clear(&mut self) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;
         tx.execute_batch(
-            "DELETE FROM events;DELETE FROM traffic;DELETE FROM quality;DELETE FROM daily_stats;",
+            "DELETE FROM speed_tests;DELETE FROM events;DELETE FROM traffic;DELETE FROM quality;DELETE FROM daily_stats;",
         )?;
         tx.commit()?;
         self.rx = 0;
@@ -891,6 +937,28 @@ impl Drop for History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn speed_history_keeps_latest_ten_and_clears_with_stats() {
+        let mut h = History::open(None).unwrap();
+        for at in 1..=13 {
+            h.save_speed(&crate::speed::Measurement {
+                at,
+                target: crate::speed::Target::Campus,
+                download: 80.5,
+                upload: 22.4,
+                latency: None,
+                jitter: None,
+                loss: None,
+            })
+            .unwrap();
+        }
+        let results = h.speed_history().unwrap();
+        assert_eq!(results.len(), 10);
+        assert_eq!((results[0].at, results[9].at), (13, 4));
+        assert_eq!(results[0].latency, None);
+        h.clear().unwrap();
+        assert!(h.speed_history().unwrap().is_empty());
+    }
     #[test]
     fn quality_and_daily_totals_do_not_double_count() {
         let mut h = History::open(None).unwrap();
@@ -921,6 +989,7 @@ mod tests {
             synced_balance_cents: Some(6000),
             synced_date: "2026-12-30".into(),
             registered_mac: "AA:BB:CC:DD:EE:FF".into(),
+            ..Default::default()
         };
         let d0 = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
         let v0 = estimate_billing(&p, None, [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff], d0);
@@ -937,6 +1006,8 @@ mod tests {
 
         let d_aug = NaiveDate::from_ymd_opt(2027, 8, 5).unwrap();
         let v_aug = estimate_billing(&p, None, [0; 6], d_aug);
+        assert!(v_aug.stale && !v0.stale);
+        assert_eq!(v_aug.source, "legacy");
         assert_eq!(v_aug.estimated_balance_cents, Some(-6000));
         assert_eq!(v_aug.alert, "arrears");
         assert_eq!(v_aug.remaining_months, 0);

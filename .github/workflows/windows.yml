@@ -1,0 +1,43 @@
+name: Windows x64
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/package-lock.json
+      - name: Select stable Rust for Windows
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - name: Build and run simulated desktop, CLI and network tests
+        run: .\Build-Rust.ps1
+      - name: Save tested binaries
+        uses: actions/upload-artifact@v6
+        with:
+          name: JLUConnect-Windows-x64
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            out/jlu-connect.exe
+            out/jlu-cli.exe
+            out/WebView2Loader.dll
+            out/使用说明.txt

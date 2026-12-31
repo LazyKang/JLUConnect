@@ -34,7 +34,7 @@ function Install-JluRelease {
         }
         $running = Get-Process -Name 'jlu-connect','jlu-cli' -ErrorAction SilentlyContinue |
             Where-Object { $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq $dest.TrimEnd('\') }
-        if ($running) { throw '已编译完成。目标目录里的程序还在运行，请从托盘退出后重新部署。' }
+        if ($running) { throw '原程序仍在运行。请先从托盘退出吉连，再重新切换。' }
         if (Test-Path -LiteralPath $previous) {
             if ((Get-Item -LiteralPath $previous -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 throw '回退目录不能使用链接。'

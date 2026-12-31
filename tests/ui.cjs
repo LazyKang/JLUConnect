@@ -22,7 +22,7 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     const page = await browser.newPage({ viewport: { width: 404, height: 668 }, colorScheme: 'light' })
     page.setDefaultTimeout(5000)
     const errors = []
-    page.on('pageerror', (e) => errors.push(e.message))
+    page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message) })
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       const file = path.resolve(root, '.' + (url.pathname === '/' ? '/index.html' : url.pathname))
@@ -39,7 +39,19 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
         up: true,
         routed: true,
       }
+      const now = Math.floor(Date.now() / 1000)
+      const health = {
+        campus: 'ok', internet: 'intercepted', dns: 'ok', ipv6: 'unavailable',
+        checkedAt: now, campusRoute: 'wired', publicRoute: 'tunnel', proxy: true,
+      }
       const state = {
+        speed: { stage: 'idle', error: null, history: [] },
+        gatewayUsage: { usedMinutes: 638, usedFlowKb: 1320000, fetchedAt: now - 1900, gatewayBalanceCents: 9000 },
+        billing: {
+          source: 'portal', syncedAt: now - 40 * 86400, stale: true, gatewayStale: true,
+          estimatedBalanceCents: 3500, syncedBalanceCents: 5500, paidThrough: '2027-02',
+          remainingMonths: 2, registeredMac: '', alert: 'none',
+        },
         status: 'online',
         message: '本地模拟会话',
         demo: true,
@@ -93,7 +105,7 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
         if (/^[0-9.]+ MB\/s$/.test(value)) window.__speedTicks.push(Number.parseFloat(value))
         return original.call(this, value, ...args)
       }
-      let id = 0
+      let id = 0, tests = 0
       window.__TAURI_INTERNALS__ = {
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
         transformCallback: () => ++id,
@@ -117,8 +129,52 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
               })),
               events: [],
             }
+          if (cmd === 'action' && payload.op === 'connectivity') return health
           if (cmd === 'action' && payload.op === 'doctor')
-            return { checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
+            return { connectivity: health, checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
+          if (cmd === 'action' && payload.op.startsWith('speed_start')) {
+            const target =
+              payload.op === 'speed_start_cloudflare'
+                ? 'cloudflare'
+                : payload.op === 'speed_start_campus'
+                  ? 'campus'
+                  : 'cernet'
+            state.speed.target = target
+            if (++tests === 1) {
+              state.speed.stage = 'download'
+              state.speed.live = {
+                download: 512.8,
+                upload: null,
+                latency: 15,
+                jitter: 0.4,
+                loss: 0,
+                progress: 62,
+                curve: [210, 420, 495, 512.8],
+              }
+            } else {
+              state.speed.stage = 'complete'
+              state.speed.live = null
+              state.speed.history = [
+                { at: now, target: 'cernet', download: 682.4, upload: 318.6, latency: 15.2, jitter: 0.5, loss: 0 },
+                { at: now - 900, target: 'campus', download: 924.5, upload: 858.2, latency: 0, jitter: 0, loss: 0 },
+                { at: now - 1800, target: 'cloudflare', download: 132.6, upload: 145.6, latency: 50, jitter: 0, loss: 0 },
+                { at: now - 3600, target: 'cernet', download: 625.0, upload: 340.0, latency: null, jitter: null, loss: null },
+              ]
+            }
+          }
+          if (cmd === 'action' && payload.op === 'speed_cancel') {
+            state.speed.stage = 'cancelled'
+            state.speed.live = null
+          }
+          if (cmd === 'action' && payload.op === 'clear') state.speed = { stage: 'idle', history: [] }
+          if (cmd === 'save_billing') {
+            window.__calibration = payload
+            if (payload.balanceYuan != null) {
+              const cents = Math.round(payload.balanceYuan * 100)
+              Object.assign(state.billing, { source: 'manual', stale: false, syncedAt: now,
+                estimatedBalanceCents: cents, syncedBalanceCents: cents })
+            }
+          }
           if (cmd === 'save') state.preferences = payload.prefs
           if (cmd === 'login') {
             state.status = 'online'
@@ -176,12 +232,48 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
       'unexpected speed chart axis ' + ticks.join(','),
     )
     const nav = async (label) => page.locator('nav').getByText(label, { exact: true }).click({ timeout: 3000 })
+    const button = (name) => page.getByRole('button', { name, exact: true })
+    await page.getByText('响应异常').waitFor()
+    await page.getByText('无地址').waitFor()
+    await page.locator('.network-strip').click()
+    await page.getByText('检查正常').waitFor()
     await nav('流量')
     await capture('history')
+    await nav('测速')
+    await capture('speed')
+    await button('开始测速').click()
+    await page.getByText('正在测试下载 · 62%').waitFor()
+    await page.getByText('512.8').waitFor()
+    await page.getByText('≈ 64.1 MB/s').waitFor()
+    await button('取消测速').click()
+    await page.getByText('已取消测速').waitFor()
+    await button('开始测速').click()
+    await page.getByText('≈ 85.3 MB/s').waitFor()
+    await page.getByText('较上次 +9.2%').waitFor()
+    await page.getByText('较上次 -6.3%').waitFor()
+    await capture('speed-result')
+    await button('校内').click()
+    await page.getByText('≈ 115.6 MB/s').waitFor()
+    await button('国际').click()
+    await page.getByText('≈ 16.6 MB/s').waitFor()
+    await button('教育网').click()
     await nav('诊断')
     await page.getByText('检查正常').waitFor({ timeout: 3000 })
     await nav('账户')
+    await page.getByText('营业厅估算').waitFor()
+    await page.getByText('网关记录已过期', { exact: false }).waitFor()
+    await page.getByText('¥ 35.00').waitFor()
     await capture('account')
+    await button('校准').click()
+    await page.getByPlaceholder('留空不变').fill('48.50')
+    await button('保存校准').click()
+    await page.getByText('手动估算').waitFor()
+    assert.equal((await page.evaluate(() => window.__calibration)).balanceYuan, 48.5)
+    await button('校准').click()
+    await page.getByPlaceholder('AA:BB:CC:DD:EE:FF').fill('02:00:00:00:00:01')
+    await button('保存校准').click()
+    await button('校准').waitFor()
+    assert.equal((await page.evaluate(() => window.__calibration)).balanceYuan, null)
     await nav('设置')
     await page.getByText('深色').click()
     await page.getByRole('switch', { name: '紧凑首页' }).click()
@@ -190,7 +282,14 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await nav('概览')
     await page.setViewportSize({ width: 370, height: 580 })
     await capture('compact')
-    const button = (name) => page.getByRole('button', { name, exact: true })
+    await nav('测速')
+    await capture('speed-compact')
+    await nav('流量')
+    await button('清空').click()
+    await button('确认清除').click()
+    await nav('测速')
+    await button('开始测速').waitFor()
+    await nav('概览')
     await button('断开').click()
     await page.getByPlaceholder('吉大邮箱前缀').fill('example')
     await page.locator('input[type=password]').fill('local-test-only')

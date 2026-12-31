@@ -140,6 +140,8 @@ async fn demo_diagnose_includes_extended_checks() {
     for expected in [
         "IPv6 地址",
         "系统代理",
+        "认证流量路由",
+        "外网流量路由",
         "校内 DNS 解析",
         "校内服务可达",
         "互联网连通",
@@ -148,6 +150,9 @@ async fn demo_diagnose_includes_extended_checks() {
         assert!(names.contains(&expected), "missing check {expected}");
     }
     assert_eq!(report["demo"], true);
+    assert_eq!(report["connectivity"]["publicRoute"], "wired");
+    assert_eq!(report["connectivity"]["internet"], "ok");
+    assert!(report.get("proxyServer").is_none());
     c.ask(Command::Quit).await.unwrap();
 }
 #[tokio::test(start_paused = true)]
@@ -190,6 +195,17 @@ async fn demo_billing_import_and_gateway_usage_work() {
     let snap = c.snapshot();
     assert_eq!(snap.billing.estimated_balance_cents, Some(4000));
     assert!(snap.billing.mac_mismatch);
+    assert_eq!(snap.billing.source, "portal");
+    c.ask(Command::SaveBilling {
+        balance_yuan: None,
+        registered_mac: Some("02:00:00:00:00:98".into()),
+        clear: false,
+    })
+    .await
+    .unwrap();
+    assert_eq!(c.snapshot().billing.source, "portal");
+    assert_eq!(c.snapshot().billing.synced_at, snap.billing.synced_at);
+    assert!(snap.billing.synced_at > 0);
     let diag = c.diagnose(true).await.unwrap();
     let text = diag["text"].as_str().unwrap();
     assert!(text.contains("登记 MAC 核对"));
@@ -450,4 +466,88 @@ fn graph_discards_old_data_after_window_closes() {
     assert_eq!(m.view.samples.front().unwrap().at, 240);
     m.prune_samples(361);
     assert!(m.view.samples.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn old_gateway_data_falls_back_to_local_estimate() {
+    let mut m = mock_machine();
+    m.handle(Command::SaveBilling {
+        balance_yuan: Some(23.5),
+        registered_mac: None,
+        clear: false,
+    })
+    .await
+    .unwrap();
+    let local = m.view.billing.synced_at;
+    m.view.gateway_usage = Some(GatewayUsage {
+        gateway_balance_cents: Some(1200),
+        ..demo_usage()
+    });
+    m.update_billing();
+    assert_eq!(m.view.billing.source, "gateway");
+    assert_eq!(m.view.billing.estimated_balance_cents, Some(1200));
+    m.view.gateway_usage.as_mut().unwrap().fetched_at -= 900;
+    m.update_billing();
+    assert!(m.view.billing.gateway_stale);
+    assert_eq!(m.view.billing.source, "manual");
+    assert_eq!(m.view.billing.synced_at, local);
+    assert_eq!(m.view.billing.estimated_balance_cents, Some(2350));
+}
+
+#[tokio::test(start_paused = true)]
+async fn speed_cancels_on_window_close_and_clear_discards_results() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    c.ask(Command::StartSpeed(crate::speed::Target::Cernet))
+        .await
+        .unwrap();
+    assert!(c
+        .ask(Command::StartSpeed(crate::speed::Target::Cernet))
+        .await
+        .is_err());
+    c.ask(Command::UiVisible(false)).await.unwrap();
+    assert_eq!(c.snapshot().speed.stage, "cancelled");
+    assert!(c.snapshot().speed.live.is_none());
+    c.ask(Command::UiVisible(true)).await.unwrap();
+    c.ask(Command::StartSpeed(crate::speed::Target::Cernet))
+        .await
+        .unwrap();
+    let mut rx = c.follow();
+    time::timeout(
+        Duration::from_secs(5),
+        rx.wait_for(|s| s.speed.stage == "download" && s.speed.live.as_ref().is_some_and(|l| l.download.is_some())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    time::timeout(
+        Duration::from_secs(5),
+        rx.wait_for(|s| s.speed.stage == "complete"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(c.snapshot().speed.history.len(), 1);
+    assert_eq!(
+        c.snapshot().speed.history[0].target,
+        crate::speed::Target::Cernet
+    );
+    assert!(c.snapshot().speed.live.is_none());
+    c.ask(Command::StartSpeed(crate::speed::Target::Cloudflare))
+        .await
+        .unwrap();
+    c.ask(Command::Clear).await.unwrap();
+    time::sleep(Duration::from_secs(3)).await;
+    assert!(c.snapshot().speed.history.is_empty());
+    assert_eq!(c.snapshot().speed.stage, "idle");
+    c.ask(Command::StartSpeed(crate::speed::Target::Campus))
+        .await
+        .unwrap();
+    c.ask(Command::Disconnect).await.unwrap();
+    assert_eq!(c.snapshot().speed.stage, "cancelled");
+    assert!(c
+        .ask(Command::StartSpeed(crate::speed::Target::Campus))
+        .await
+        .is_err());
+    c.ask(Command::Quit).await.unwrap();
 }

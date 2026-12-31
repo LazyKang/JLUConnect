@@ -432,8 +432,7 @@ fn extract_js_digits(html: &str, key: &str) -> Option<u64> {
     let mut start = 0;
     while let Some(pos) = html[start..].find(key) {
         let abs = start + pos;
-        let prev_ok = abs == 0
-            || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
+        let prev_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric() && bytes[abs - 1] != b'_';
         let after = abs + kbytes.len();
         if prev_ok && after < bytes.len() && bytes[after] == b'=' {
             let mut idx = after + 1;
@@ -479,12 +478,12 @@ pub fn parse_gateway_html(html: &str, fetched_at: i64) -> Option<GatewayUsage> {
     })
 }
 
-pub async fn fetch_gateway_usage(server_ip: Ipv4Addr) -> Option<GatewayUsage> {
+pub async fn fetch_gateway_usage(server_ip: Ipv4Addr, source: Ipv4Addr) -> Option<GatewayUsage> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let res = timeout(Duration::from_millis(2500), async {
-        let mut stream = tokio::net::TcpStream::connect((server_ip, 80))
-            .await
-            .ok()?;
+        let socket = tokio::net::TcpSocket::new_v4().ok()?;
+        socket.bind((source, 0).into()).ok()?;
+        let mut stream = socket.connect((server_ip, 80).into()).await.ok()?;
         let req = format!("GET / HTTP/1.0\r\nHost: {server_ip}\r\nConnection: close\r\n\r\n");
         stream.write_all(req.as_bytes()).await.ok()?;
         let mut buf = Vec::with_capacity(8192);

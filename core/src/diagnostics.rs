@@ -1,9 +1,11 @@
 //! Run network probes on an immutable snapshot, outside the session command queue.
-use crate::{engine::Snapshot, platform};
+use crate::{
+    connectivity::{self, State},
+    engine::Snapshot,
+    platform,
+};
 use chrono::Local;
 use serde_json::{json, Value};
-use std::time::Duration;
-use tokio::time;
 
 async fn diagnosis(view: &Snapshot) -> Value {
     let a = view.selected.as_ref();
@@ -68,41 +70,27 @@ async fn diagnosis(view: &Snapshot) -> Value {
     );
     item(
         &mut checks,
-        "校园网路由",
-        a.is_some_and(|s| s.routed),
-        "认证目标经所选网卡访问",
-        "默认路由未指向所选网卡，若开启了 TUN/VPN 请留意分流",
-    );
-    item(
-        &mut checks,
         "DNS 配置",
         a.is_some_and(|s| s.dns),
         "已配置 DNS 服务器",
         "检查自动获取 DNS 设置",
     );
-    let proxy_server: Option<String> = if view.demo {
-        item(&mut checks, "系统代理", true, "演示环境未启用系统代理", "");
-        None
-    } else {
-        let proxy = platform::system_proxy();
-        let active = proxy.enabled || !proxy.pac_url.is_empty();
-        item(
-            &mut checks,
-            "系统代理",
-            !active,
-            "未开启系统代理",
-            "检测到系统代理已开启；若校园网认证或网页异常请检查分流规则",
-        );
-        if active {
-            Some(if !proxy.server.is_empty() {
-                proxy.server
-            } else {
-                proxy.pac_url
-            })
-        } else {
-            None
-        }
-    };
+    let health = connectivity::inspect(view).await;
+    push_check(
+        &mut checks,
+        "系统代理",
+        !health.proxy,
+        "info",
+        "未启用系统代理",
+        "检测到代理或 PAC。检测按有线地址直连，浏览器结果可能不同",
+    );
+    for (name, route) in [
+        ("认证流量路由", health.campus_route),
+        ("外网流量路由", health.public_route),
+    ] {
+        let hint = connectivity::route_hint(route);
+        push_check(&mut checks, name, route == "wired", "info", hint, hint);
+    }
     item(
         &mut checks,
         "客户端冲突",
@@ -133,127 +121,46 @@ async fn diagnosis(view: &Snapshot) -> Value {
             "当前有线网卡 MAC 与营业厅登记不一致，请前往营业厅核对变更",
         );
     }
-    if view.demo {
-        item(
-            &mut checks,
+    for (name, status, hint) in [
+        (
             "校内 DNS 解析",
-            true,
-            "演示模式跳过真实域名解析",
-            "",
-        );
-        item(
-            &mut checks,
-            "校内服务可达",
-            true,
-            "演示模式跳过真实校内探测",
-            "",
-        );
-        item(
-            &mut checks,
-            "互联网连通",
-            true,
-            "演示模式跳过真实外网探测",
-            "",
-        );
-        item(
-            &mut checks,
-            "IPv6 连通性",
-            true,
-            "演示模式跳过真实 IPv6 探测",
-            "",
-        );
-    } else {
-        let probe_timeout = Duration::from_millis(2000);
-        let v6_fut = async {
-            if !has_v6 {
-                return None;
-            }
-            let addr = match time::timeout(
-                probe_timeout,
-                tokio::net::lookup_host(("www.baidu.com", 443)),
-            )
-            .await
-            {
-                Ok(Ok(mut it)) => it
-                    .find(|s| s.is_ipv6())
-                    .unwrap_or_else(|| "[2400:3200:baba::1]:443".parse().unwrap()),
-                _ => "[2400:3200:baba::1]:443".parse().unwrap(),
-            };
-            Some(matches!(
-                time::timeout(probe_timeout, tokio::net::TcpStream::connect(addr)).await,
-                Ok(Ok(_))
-            ))
+            if health.campus == State::DnsFailed {
+                State::DnsFailed
+            } else if health.campus == State::Unavailable {
+                State::Unavailable
+            } else {
+                State::Ok
+            },
+            "系统可解析校内域名",
+        ),
+        ("校内服务可达", health.campus, "校方营业厅已响应 HTTPS 请求"),
+        ("互联网连通", health.internet, "外网检测返回了预期的内容"),
+        ("IPv6 连通性", health.ipv6, "通过所选 IPv6 地址验证了外网"),
+    ] {
+        let level = if status == State::Ok {
+            "ok"
+        } else if name == "IPv6 连通性" {
+            "info"
+        } else {
+            "warn"
         };
-        let (dns_res, campus_res, inet_res, v6_res) = tokio::join!(
-            time::timeout(
-                probe_timeout,
-                tokio::net::lookup_host(("ip.jlu.edu.cn", 443))
-            ),
-            time::timeout(
-                probe_timeout,
-                tokio::net::TcpStream::connect(("ip.jlu.edu.cn", 443))
-            ),
-            time::timeout(
-                probe_timeout,
-                tokio::net::TcpStream::connect(("www.baidu.com", 443))
-            ),
-            v6_fut,
-        );
-        let dns_ok = dns_res.is_ok_and(|r| r.is_ok_and(|mut it| it.next().is_some()));
-        let campus_ok = matches!(campus_res, Ok(Ok(_)));
-        let inet_ok = matches!(inet_res, Ok(Ok(_)));
-        item(
+        push_check(
             &mut checks,
-            "校内 DNS 解析",
-            dns_ok,
-            "可正常解析 ip.jlu.edu.cn",
-            "无法解析校内域名，请检查 DNS 或确认已接入校园网",
+            name,
+            status == State::Ok,
+            level,
+            if view.demo {
+                "模拟检测正常"
+            } else {
+                hint
+            },
+            status.hint(),
         );
-        item(
-            &mut checks,
-            "校内服务可达",
-            campus_ok,
-            "可访问吉大自助营业厅 (443)",
-            "无法连接校内营业厅，请检查校园网链路与代理",
-        );
-        item(
-            &mut checks,
-            "互联网连通",
-            inet_ok,
-            "外部网络连通正常",
-            "尚未连通外部网络（请先完成校园网认证）",
-        );
-        match v6_res {
-            None => push_check(
-                &mut checks,
-                "IPv6 连通性",
-                false,
-                "info",
-                "",
-                "未分配全局 IPv6 地址，跳过探测",
-            ),
-            Some(true) => push_check(
-                &mut checks,
-                "IPv6 连通性",
-                true,
-                "ok",
-                "IPv6 外部网络连通正常",
-                "",
-            ),
-            Some(false) => push_check(
-                &mut checks,
-                "IPv6 连通性",
-                false,
-                "info",
-                "",
-                "已分配 IPv6 地址但外网 IPv6 暂不可达（不影响 IPv4 上网）",
-            ),
-        }
     }
     json!({
         "checks": checks,
         "portOwner": busy.ok().flatten(),
-        "proxyServer": proxy_server,
+        "connectivity": health,
         "demo": view.demo
     })
 }

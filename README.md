@@ -1,4 +1,4 @@
-# 吉连 · JLU Connect 0.7.1
+# 吉连 · JLU Connect 0.8.0
 
 吉林大学 Windows 11 x64 有线校园网客户端。Rust 工作区和构建入口位于本目录。桌面端独立维持认证会话，命令行通过本机命名管道操作同一个会话。
 
@@ -13,13 +13,24 @@
 
 演示模式使用模拟网卡、内存数据库和独立命名管道，不登录校园网，不保存账号或修改开机启动。可在演示首页模拟超时和顶号。主动点击营业厅或网页认证入口会打开外部浏览器。
 
-### 从 0.7.0 切换
+### 切换与升级
 
-- 旧目录 `rust\out` 中可能仍有正在运行的程序。先保存联网中的工作，在方便短暂断网时从托盘退出旧版，再启动根目录的 `out\jlu-connect.exe`。关闭窗口只会回到托盘。
-- 常规模式沿用 `%LOCALAPPDATA%\JLUConnect-Rust`，无需复制密码或数据库。若已开启开机启动，正常启动新版时会核对旧路径。仅当它指向本项目原来的 `rust\out\jlu-connect.exe --tray` 时才更新为新路径。演示模式、便携模式和其他安装路径不会触发这项迁移。
+- 旧版仍在 `out\` 运行时，执行 `.\Build-Rust.ps1 -Offline` 会自动把经过校验的新版预发布到 `out\next\`，生成 `release.json` SHA-256 清单、`out\next\离线演示.lnk` 和 `out\切换到新版.lnk`，不会中断当前联网。
+- 在方便短暂断网时，先右键托盘图标退出旧版，再双击 `out\切换到新版.lnk` 或运行 `.\Install-Next.ps1` 完成原子替换并保留 `out\.previous` 回退。关闭窗口只会回到托盘。
+- 常规模式沿用 `%LOCALAPPDATA%\JLUConnect-Rust`，无需复制密码或数据库。若已开启开机启动，正常启动新版时会核对旧路径，仅当它指向本项目原来的 `rust\out\jlu-connect.exe --tray` 时才更新为新路径。演示模式、便携模式和其他安装路径不会触发这项迁移。
 - 便携模式由程序同级的 `portable.flag` 启用。设置和历史位于 `data`。迁移便携目录前请退出托盘，备份并一同迁移该标记与数据。凭据仍属于当前 Windows 用户，移动目录后可能需要重新输入。
 - 旧版只保存一个账号时，原计费资料和提醒会迁入该账号。存在多个账号或归属不明时，旧资料保留在设置的 `unassigned` 项里，不会套用给任一账号。请在对应账号连接后重新从营业厅导入或校准。
 - [原 C# 工程](legacy/csharp/README.md) 已完整移至 `legacy/csharp/`，保留原解决方案、构建脚本、说明和测试。Rust 主程序不依赖它，两个版本不能同时认证。
+
+## 0.8.0 新增与改进
+
+| 模块 | 当前行为 |
+| --- | --- |
+| 智能联网检测 | 首页与诊断区分校内、外网、DNS 和 IPv6，结合系统代理、Clash/Mihomo 与 TUN/VPN 路由提示；外网检测异常仅提示诊断，不触发断连或重连 |
+| 校园网测速 | 仅在点击“开始测速”后运行，支持“校内（`speedtest.jlu.edu.cn`）”“教育网（CERNET 北京）”与“国际（Cloudflare）”三档切换；采用 6 路并发下载 / 4 路并发上传 + 预热稳态窗口计时，测速过程实时展示动态速率、阶段进度、曲线与 ICMP 延迟/抖动/丢包，同步显示 `Mbps` 与 `MB/s` 及最近 10 次同节点对比 |
+| 计费来源与时效 | 明确标示网关、营业厅导入或手动校准来源；网关余额 15 分钟有效，超时回退到本地估算；本地校准超过 30 天提示更新并暂停余额不足提醒；支持小数余额与仅修改登记 MAC |
+| 模块化拆分与 CI | 后端引擎拆分为 `core/src/engine/` 子模块，前端页面拆分为 `frontend/src/views/` 独立视图；新增 `.github/workflows/windows.yml` 自动构建与测试工作流 |
+| 预发布与安全切换 | 旧版运行时自动输出至 `out\next\` 并生成 SHA-256 校验清单，通过 `Install-Next.ps1` / `out\切换到新版.lnk` 原子替换并保留 `out\.previous` 回退 |
 
 ## 0.7.1 修复
 
@@ -65,6 +76,8 @@ Windows x64 环境需要 PowerShell 5.1 或 7、Node.js 22.12 以上兼容版本
 | [cli](cli/src/main.rs) | 当前 Windows 用户、同目录可执行文件之间的本机命令行控制 |
 | [tests](tests) | 离线界面和部署测试。Rust 单元测试在 `core/src`，可单独执行 `cargo test -p jlu-core --locked` |
 | [scripts](scripts) | 经过校验的文件替换和失败回退 |
+| [Install-Next.ps1](Install-Next.ps1) | 校验 `out\next\release.json` 的 SHA-256 哈希并安全切换到新版 |
+| [windows.yml](.github/workflows/windows.yml) | GitHub Actions Windows x64 自动构建与离线模拟测试 |
 | [使用说明](使用说明.txt) | 随程序一起发布的简明说明 |
 
 ## 使用边界

@@ -1,0 +1,159 @@
+<script setup lang="ts">
+import type { Client } from '../useClient'
+import { version as appVersion } from '../../package.json'
+import { Check, EthernetPort, FolderOpen } from 'lucide-vue-next'
+import Toggle from '../components/Toggle.vue'
+import Button from '../components/Button.vue'
+
+const props = defineProps<{ client: Client }>()
+const {
+  state,
+  prefs,
+  selected,
+  active,
+  themeModes,
+  accents,
+  toggles,
+  save,
+  openLogs,
+  saveServer,
+  resetServer,
+  busy,
+  serverIp,
+  serverPort,
+} = props.client
+</script>
+
+<template>
+  <section v-if="state && prefs" class="stack settings" data-view="settings">
+    <div class="page-head">
+      <h1>偏好设置</h1>
+    </div>
+    <article class="card pad">
+      <div class="row card-title">
+        <EthernetPort :size="17" />
+        <h3>有线网卡</h3>
+      </div>
+      <select
+        aria-label="绑定网卡"
+        :value="prefs.adapterId"
+        :disabled="active || busy || state.demo"
+        @change="save({ adapterId: ($event.target as HTMLSelectElement).value })"
+      >
+        <option value="">自动选择物理有线网卡</option>
+        <option v-if="prefs.adapterId && !selected" :value="prefs.adapterId">
+          原绑定网卡暂不可用
+        </option>
+        <option v-for="a in state.adapters" :key="a.id" :value="a.id">
+          {{ a.name }} · {{ a.ip || '无地址' }}
+        </option>
+      </select>
+      <p class="caption">
+        {{ active ? '断开会话后可切换网卡' : '按网卡 GUID 记忆选择' }}
+      </p>
+    </article>
+
+    <article class="card pad">
+      <h3>外观</h3>
+      <div class="setting">
+        <span>应用主题</span>
+        <div class="segmented">
+          <button
+            v-for="t in themeModes"
+            :key="t.key"
+            :class="{ picked: prefs.theme === t.key }"
+            @click="save({ theme: t.key })"
+          >
+            <component :is="t.icon" :size="13" />{{ t.label }}
+          </button>
+        </div>
+      </div>
+      <div class="setting">
+        <span>强调色</span>
+        <div class="swatches">
+          <button
+            v-for="a in accents"
+            :key="a.key"
+            :title="a.label"
+            :aria-label="a.label"
+            :style="{ background: a.color }"
+            @click="save({ accent: a.key })"
+          >
+            <Check v-if="prefs.accent === a.key" :size="14" />
+          </button>
+        </div>
+      </div>
+    </article>
+
+    <article class="card pad">
+      <h3>连接与托盘</h3>
+      <div v-for="t in toggles" :key="t.key" class="setting">
+        <div class="setting-copy">
+          <span>{{ t.name }}</span>
+          <p class="caption">{{ t.desc }}</p>
+        </div>
+        <Toggle
+          :label="t.name"
+          :value="prefs[t.key]"
+          :disabled="
+            busy ||
+            (state.demo && ['startAtLogin', 'hotkey', 'autoLogin'].includes(t.key)) ||
+            (t.key === 'autoLogin' && !state.accountHint)
+          "
+          @change="(v) => save({ [t.key]: v })"
+        />
+      </div>
+    </article>
+
+    <article class="card pad">
+      <h3>高级 · 认证服务器</h3>
+      <p class="caption explain">默认 10.100.61.3:61440，断开后可改。</p>
+      <div class="server-grid">
+        <label class="caption">
+          服务器 IPv4
+          <input
+            v-model.trim="serverIp"
+            placeholder="10.100.61.3"
+            :disabled="active || busy || state.demo"
+          />
+        </label>
+        <label class="caption">
+          UDP 端口
+          <input
+            type="number"
+            min="1"
+            max="65535"
+            v-model.number="serverPort"
+            :disabled="active || busy || state.demo"
+          />
+        </label>
+      </div>
+      <div class="row date quick-dates">
+        <Button
+          size="sm"
+          variant="primary"
+          :disabled="active || busy || state.demo"
+          @click="saveServer"
+          >保存</Button
+        >
+        <Button
+          size="sm"
+          variant="ghost"
+          :disabled="active || busy || state.demo"
+          @click="resetServer"
+          >恢复默认</Button
+        >
+      </div>
+    </article>
+
+    <article class="card pad row">
+      <div>
+        <h3>吉连 · v{{ appVersion }}</h3>
+        <p class="caption">Rust · Tauri 2 · Vue 3</p>
+      </div>
+      <Button v-if="!state.demo" class="ml-auto" size="sm" @click="openLogs"
+        ><FolderOpen :size="13" />日志</Button
+      >
+    </article>
+  </section>
+</template>

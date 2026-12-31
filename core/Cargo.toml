@@ -8,6 +8,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 windows-sys.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 md-5 = "0.10"

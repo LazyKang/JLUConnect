@@ -14,6 +14,16 @@ $dest = if ([IO.Path]::IsPathRooted($Destination)) {
 } else {
     [IO.Path]::GetFullPath((Join-Path (Get-Location).Path $Destination))
 }
+$out = Join-Path $PSScriptRoot 'out'
+$next = Join-Path $out 'next'
+if (!$PSBoundParameters.ContainsKey('Destination')) {
+    $inUse = Get-Process -Name 'jlu-connect','jlu-cli' -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -and [IO.Path]::GetDirectoryName($_.Path) -eq $dest.TrimEnd('\') }
+    if ($inUse) {
+        $dest = $next
+        Write-Output '旧版正在运行，本次验证通过后将新版放入 out\next。'
+    }
+}
 $targetExe = Join-Path $dest 'jlu-connect.exe'
 $portableTools = Join-Path $PSScriptRoot 'tools.local'
 if (!$ToolsRoot -and (Test-Path -LiteralPath $portableTools)) {
@@ -90,6 +100,35 @@ try {
     }
     Install-JluRelease -ReleaseDirectory $release -Destination $dest -Instructions (Join-Path $PSScriptRoot '使用说明.txt')
     Write-Output "已部署到 $targetExe"
+    if ($dest.TrimEnd('\') -eq $next) {
+        $hashes = [ordered]@{}
+        foreach ($name in 'jlu-connect.exe','jlu-cli.exe','使用说明.txt','WebView2Loader.dll') {
+            $item = Join-Path $release $name
+            if ($name -eq '使用说明.txt') { $item = Join-Path $PSScriptRoot $name }
+            if (Test-Path -LiteralPath $item -PathType Leaf) {
+                $hashes[$name] = (Get-FileHash -LiteralPath $item -Algorithm SHA256).Hash
+            }
+        }
+        [ordered]@{version=$version; hashes=$hashes} | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $next 'release.json') -Encoding UTF8
+        $installer = Join-Path $PSScriptRoot 'Install-Next.ps1'
+        & $installer -CheckOnly
+        try {
+            $shell = New-Object -ComObject WScript.Shell
+            $demo = $shell.CreateShortcut((Join-Path $next '离线演示.lnk'))
+            $demo.TargetPath = $targetExe
+            $demo.Arguments = '--demo'
+            $demo.WorkingDirectory = $next
+            $demo.Save()
+            $switch = $shell.CreateShortcut((Join-Path $out '切换到新版.lnk'))
+            $switch.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $switch.Arguments = '-NoProfile -File "' + $installer + '" -Interactive'
+            $switch.WorkingDirectory = $PSScriptRoot
+            $switch.IconLocation = $targetExe + ',0'
+            $switch.Save()
+        } catch { Write-Warning "创建快捷方式失败，可直接运行 Install-Next.ps1。$($_.Exception.Message)" }
+        Write-Output '在方便短暂断网时从托盘退出旧版，双击 out\切换到新版 或运行 .\Install-Next.ps1。'
+    }
 } finally {
     Pop-Location
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n,$previous[$n],'Process') }

@@ -46,7 +46,48 @@ export interface GatewayUsage {
   gatewayBalanceCents: number | null
   fetchedAt: number
 }
+export type CheckState = 'ok' | 'unavailable' | 'dnsFailed' | 'timeout' | 'intercepted' | 'unreachable'
+export interface Connectivity {
+  campus: CheckState
+  internet: CheckState
+  dns: CheckState
+  ipv6: CheckState
+  proxy: boolean
+  campusRoute: string
+  publicRoute: string
+  checkedAt: number
+}
+export type SpeedTarget = 'campus' | 'cernet' | 'cloudflare'
+export interface Measurement {
+  at: number
+  target?: SpeedTarget
+  download: number
+  upload: number
+  latency: number | null
+  jitter: number | null
+  loss: number | null
+}
+export interface SpeedLive {
+  download: number | null
+  upload: number | null
+  latency: number | null
+  jitter: number | null
+  loss: number | null
+  progress: number
+  curve: number[]
+}
+export interface SpeedProgress {
+  stage: 'idle' | 'preparing' | 'latency' | 'download' | 'upload' | 'cancelled' | 'failed' | 'complete'
+  target?: SpeedTarget
+  live?: SpeedLive | null
+  error: string | null
+  history: Measurement[]
+}
 export interface BillingView {
+  source: 'gateway' | 'portal' | 'manual' | 'legacy' | 'none'
+  syncedAt: number
+  stale: boolean
+  gatewayStale: boolean
   syncedBalanceCents: number | null
   syncedDate: string
   estimatedBalanceCents: number | null
@@ -89,6 +130,7 @@ export interface Snapshot {
   quotaDue?: boolean
   gatewayUsage?: GatewayUsage | null
   billing?: BillingView
+  speed: SpeedProgress
   historyRevision: number
   storageWarning: boolean
   reminderDue: boolean
@@ -113,9 +155,9 @@ export interface Report {
   monthDrops?: number
 }
 export interface Diagnosis {
+  connectivity?: Connectivity
   checks: { name: string; ok: boolean; hint: string; level?: 'ok' | 'warn' | 'info' }[]
   portOwner: string | null
-  proxyServer?: string | null
   demo: boolean
 }
 export const api = {

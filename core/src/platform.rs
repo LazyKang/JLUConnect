@@ -152,6 +152,8 @@ pub fn process_path(pid: u32, check_sid: bool) -> Option<PathBuf> {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Adapter {
+    #[serde(skip)]
+    pub index: u32,
     pub id: String,
     pub name: String,
     pub ip: Option<Ipv4Addr>,
@@ -324,6 +326,7 @@ pub fn adapters_for(target: Ipv4Addr) -> Vec<Adapter> {
                 row.ReceiveLinkSpeed / 1_000_000
             };
             result.push(Adapter {
+                index,
                 id: CStr::from_ptr(a.AdapterName.cast())
                     .to_string_lossy()
                     .into_owned(),
@@ -705,4 +708,95 @@ mod tests {
         drop(g);
         assert!(single_instance(&suffix).is_ok());
     }
+}
+
+/// Only expose the route category. Interface labels can contain personal data.
+pub fn route_to(target: Ipv4Addr, selected_index: u32) -> &'static str {
+    unsafe {
+        let mut index = 0;
+        if GetBestInterface(u32::from_ne_bytes(target.octets()), &mut index) != 0 {
+            return "unknown";
+        }
+        if index == selected_index {
+            return "wired";
+        }
+        let mut row = MIB_IF_ROW2 {
+            InterfaceIndex: index,
+            ..Default::default()
+        };
+        if GetIfEntry2(&mut row) != 0 {
+            return "other";
+        }
+        let name = format!(
+            "{} {}",
+            String::from_utf16_lossy(&row.Alias),
+            String::from_utf16_lossy(&row.Description)
+        );
+        route_category(&name)
+    }
+}
+fn route_category(name: &str) -> &'static str {
+    let s = name.to_lowercase();
+    if ["clash", "mihomo", "sing-box", "singbox"]
+        .iter()
+        .any(|k| s.contains(k))
+    {
+        "clash"
+    } else if [
+        "tun",
+        "wireguard",
+        "tap-",
+        "vpn",
+        "tailscale",
+        "zerotier",
+        "隧道",
+    ]
+    .iter()
+    .any(|k| s.contains(k))
+    {
+        "tunnel"
+    } else {
+        "other"
+    }
+}
+
+/// One bounded synchronous echo. The speed test calls this on a blocking worker.
+pub(crate) fn echo_from(source: Ipv4Addr, target: Ipv4Addr) -> Option<u32> {
+    unsafe {
+        let h = IcmpCreateFile();
+        if h.is_null() || h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let payload = [0x4au8; 32];
+        // Aligned reply structure plus returned data and error details, alive until the synchronous call returns.
+        let mut reply = [0u64; 64];
+        let n = IcmpSendEcho2Ex(
+            h,
+            null_mut(),
+            None,
+            null(),
+            u32::from_ne_bytes(source.octets()),
+            u32::from_ne_bytes(target.octets()),
+            payload.as_ptr().cast(),
+            payload.len() as u16,
+            null(),
+            reply.as_mut_ptr().cast(),
+            std::mem::size_of_val(&reply) as u32,
+            750,
+        );
+        IcmpCloseHandle(h);
+        if n == 0 {
+            return None;
+        }
+        let first = &*reply.as_ptr().cast::<ICMP_ECHO_REPLY>();
+        (first.Status == 0 && first.Address == u32::from_ne_bytes(target.octets()))
+            .then_some(first.RoundTripTime)
+    }
+}
+
+#[test]
+fn route_labels_distinguish_tunnels_from_other_adapters() {
+    assert_eq!(route_category("Mihomo Meta"), "clash");
+    assert_eq!(route_category("Wintun Userspace Tunnel"), "tunnel");
+    assert_eq!(route_category("Wi-Fi"), "other");
 }

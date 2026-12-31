@@ -165,8 +165,20 @@ async fn action(
         "logout" => Command::Disconnect,
         "forget" => Command::Forget,
         "history" => Command::History,
+        "speed_start" | "speed_start_cernet" => {
+            Command::StartSpeed(jlu_core::speed::Target::Cernet)
+        }
+        "speed_start_campus" => Command::StartSpeed(jlu_core::speed::Target::Campus),
+        "speed_start_cloudflare" => Command::StartSpeed(jlu_core::speed::Target::Cloudflare),
+        "speed_cancel" => Command::CancelSpeed,
         "clear" => Command::Clear,
         "doctor" => return d.controller.diagnose(false).await,
+        "connectivity" => {
+            let view = d.controller.snapshot();
+            return Ok(serde_json::json!(
+                jlu_core::connectivity::inspect(&view).await
+            ));
+        }
         "export_diag" => return d.controller.diagnose(true).await,
         "refresh_gateway" => return d.controller.refresh_gateway().await,
         "timeout" => Command::Simulate(Failure::NetworkTimeout),
@@ -549,7 +561,7 @@ fn tray(app: &tauri::AppHandle) -> tauri::Result<()> {
                     }
                 }
             }
-            if matches!(v.billing.alert.as_str(), "zero" | "arrears") {
+            if !v.billing.stale && matches!(v.billing.alert.as_str(), "zero" | "arrears") {
                 if balance_notified != v.billing.alert {
                     let msg = "校园网预计余额不足，请及时前往校方营业厅缴费。";
                     if win_open {
