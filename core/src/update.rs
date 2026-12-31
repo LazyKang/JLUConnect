@@ -14,7 +14,7 @@ pub const RELEASES_URL: &str = "https://github.com/LazyKang/JLUConnect/releases"
 const MAX_INSTALLER_BYTES: usize = 100 * 1024 * 1024;
 const MAX_SHA_BYTES: usize = 4096;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current: String,
@@ -23,8 +23,10 @@ pub struct UpdateInfo {
     pub notes: String,
     pub release_url: String,
     pub installer_name: String,
-    pub installer_url: String,
-    pub sha256_url: String,
+    #[serde(skip)]
+    installer_url: String,
+    #[serde(skip)]
+    sha256_url: String,
     pub can_auto_install: bool,
     pub portable: bool,
     pub demo: bool,
@@ -158,9 +160,10 @@ fn parse_release(current: &str, release: GhRelease, portable: bool) -> Result<Up
     let mut installer_name = String::new();
     let mut installer_url = String::new();
     let mut sha256_url = String::new();
+    let expected = format!("JLUConnect-Setup-{latest}-x64.exe");
     for asset in &release.assets {
-        if is_safe_installer_name(&asset.name)
-            && asset.name.contains("x64")
+        if asset.name == expected
+            && is_safe_installer_name(&asset.name)
             && is_trusted_url(&asset.browser_download_url)
         {
             installer_name = asset.name.clone();
@@ -234,8 +237,7 @@ pub async fn check(demo: bool) -> Result<UpdateInfo, String> {
     let status = resp.status().as_u16();
     if status == 404 {
         return Err(
-            "暂未读取到公开发布版本（若仓库当前为私有，需在 GitHub 设为公开后才可匿名检查）"
-                .into(),
+            "暂未读取到公开发布版本（若仓库当前为私有，需在 GitHub 设为公开后才可匿名检查）".into(),
         );
     }
     if status == 403 || status == 429 {
@@ -244,10 +246,7 @@ pub async fn check(demo: bool) -> Result<UpdateInfo, String> {
     if !resp.status().is_success() {
         return Err(format!("检查更新失败（HTTP {status}）"));
     }
-    let body = resp
-        .bytes()
-        .await
-        .map_err(|_| "读取 GitHub 发布信息失败")?;
+    let body = resp.bytes().await.map_err(|_| "读取 GitHub 发布信息失败")?;
     let release: GhRelease =
         serde_json::from_slice(&body).map_err(|_| "解析 GitHub 发布信息失败")?;
     parse_release(&current, release, portable)
@@ -284,7 +283,6 @@ async fn download_and_verify_from(
     std::fs::create_dir_all(dest_dir).map_err(|_| "无法创建更新缓存目录")?;
     let part = dest_dir.join(format!("{installer_name}.part"));
     let final_path = dest_dir.join(installer_name);
-    let _ = std::fs::remove_file(&part);
 
     let mut resp = client
         .get(installer_url)
@@ -294,18 +292,21 @@ async fn download_and_verify_from(
     if !resp.status().is_success() {
         return Err(format!("下载安装包失败（HTTP {}）", resp.status().as_u16()));
     }
+    // Drop the file handle before removing an interrupted download on Windows.
+    struct PartialDownload<'a>(&'a Path);
+    impl Drop for PartialDownload<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _cleanup = PartialDownload(&part);
     let mut file = std::fs::File::create(&part).map_err(|_| "无法创建临时安装包文件")?;
     let mut hasher = Sha256::new();
     let mut total = 0usize;
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|_| "下载安装包过程中连接中断")?
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "下载安装包过程中连接中断")?
     {
         total = total.saturating_add(chunk.len());
         if total > MAX_INSTALLER_BYTES {
-            drop(file);
-            let _ = std::fs::remove_file(&part);
             return Err("安装包大小超出安全上限，已中止".into());
         }
         hasher.update(&chunk);
@@ -321,7 +322,6 @@ async fn download_and_verify_from(
         .map(|b| format!("{b:02X}"))
         .collect();
     if actual != expected {
-        let _ = std::fs::remove_file(&part);
         return Err("安装包 SHA-256 校验未通过，已自动删除并取消安装".into());
     }
     let _ = std::fs::remove_file(&final_path);
@@ -329,14 +329,9 @@ async fn download_and_verify_from(
     Ok(final_path)
 }
 
-pub async fn download_and_launch(
-    installer_url: String,
-    sha256_url: String,
-    installer_name: String,
-    demo: bool,
-) -> Result<String, String> {
-    if demo {
-        return Ok("演示模式：已模拟校验并启动覆盖安装".into());
+pub async fn download_and_launch(info: &UpdateInfo) -> Result<String, String> {
+    if info.demo || !info.can_auto_install || !info.has_update {
+        return Err("当前版本无法自动安装，请重新检查更新".into());
     }
     if !cfg!(windows) {
         return Err("一键覆盖安装目前仅支持 Windows 安装版，请前往发布页手动更新".into());
@@ -344,7 +339,7 @@ pub async fn download_and_launch(
     if is_portable_install() {
         return Err("当前为便携模式，请前往发布页下载新版压缩包覆盖".into());
     }
-    if !is_trusted_url(&installer_url) || !is_trusted_url(&sha256_url) {
+    if !is_trusted_url(&info.installer_url) || !is_trusted_url(&info.sha256_url) {
         return Err("下载地址不在 GitHub 官方信任域名内，已拒绝".into());
     }
     let dir = crate::store::data_dir()
@@ -352,19 +347,29 @@ pub async fn download_and_launch(
         .map(|d| d.join("updates"))
         .unwrap_or_else(|| std::env::temp_dir().join("JLUConnect-Updates"));
     let client = build_client(180)?;
-    let exe_path =
-        download_and_verify_from(&client, &installer_url, &sha256_url, &dir, &installer_name)
-            .await?;
+    let exe_path = download_and_verify_from(
+        &client,
+        &info.installer_url,
+        &info.sha256_url,
+        &dir,
+        &info.installer_name,
+    )
+    .await?;
 
     #[cfg(windows)]
     {
+        let current = std::env::current_exe().map_err(|_| "无法定位当前安装目录")?;
+        let mut target = std::ffi::OsString::from("/DIR=");
+        target.push(current.parent().ok_or("无法定位当前安装目录")?);
         std::process::Command::new(&exe_path)
-            .arg("/SILENT")
+            .args(["/SILENT", "/NORESTART", "/JLUUPDATE=1"])
+            .arg(target)
             .spawn()
             .map_err(|_| "无法启动新版安装程序")?;
     }
     Ok(format!(
-        "校验通过，正在启动 {installer_name} 自动覆盖升级…"
+        "校验通过，正在启动 {} 自动覆盖升级…",
+        info.installer_name
     ))
 }
 
@@ -393,28 +398,46 @@ mod tests {
         assert!(!is_trusted_url("https://evil.example.com/setup.exe"));
 
         assert!(is_safe_installer_name("JLUConnect-Setup-0.10.2-x64.exe"));
-        assert!(!is_safe_installer_name("../JLUConnect-Setup-0.10.2-x64.exe"));
+        assert!(!is_safe_installer_name(
+            "../JLUConnect-Setup-0.10.2-x64.exe"
+        ));
         assert!(!is_safe_installer_name("other.exe"));
+    }
+
+    fn release(tag: &str) -> GhRelease {
+        GhRelease {
+            tag_name: tag.into(),
+            html_url: String::new(),
+            body: String::new(),
+            assets: ["", ".sha256"]
+                .into_iter()
+                .map(|suffix| {
+                    let name = format!("JLUConnect-Setup-0.10.9-x64.exe{suffix}");
+                    GhAsset {
+                        browser_download_url: format!("{RELEASES_URL}/download/v0.10.9/{name}"),
+                        name,
+                    }
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn mismatched_release_and_portable_install_do_not_offer_auto_install() {
+        let mismatch = parse_release("0.10.2", release("v0.10.10"), false).unwrap();
+        assert!(!mismatch.can_auto_install);
+        assert!(mismatch.installer_name.is_empty());
+        let portable = parse_release("0.10.2", release("v0.10.9"), true).unwrap();
+        assert!(portable.has_update && !portable.can_auto_install);
     }
 
     #[test]
     fn release_parser_extracts_installer_and_sha() {
-        let rel = GhRelease {
-            tag_name: "v0.10.9".into(),
-            html_url: "https://github.com/LazyKang/JLUConnect/releases/tag/v0.10.9".into(),
-            body: "## 亮点\n- 修复了某个问题\n- 提升了稳定性".into(),
-            assets: vec![
-                GhAsset {
-                    name: "JLUConnect-Setup-0.10.9-x64.exe".into(),
-                    browser_download_url: "https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe".into(),
-                },
-                GhAsset {
-                    name: "JLUConnect-Setup-0.10.9-x64.exe.sha256".into(),
-                    browser_download_url: "https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe.sha256".into(),
-                },
-            ],
-        };
-        let info = parse_release("0.10.2", rel, false).unwrap();
+        let info = parse_release("0.10.2", release("v0.10.9"), false).unwrap();
+        assert!(serde_json::to_value(&info)
+            .unwrap()
+            .get("installerUrl")
+            .is_none());
         assert!(info.has_update);
         assert_eq!(info.latest, "0.10.9");
         assert_eq!(info.installer_name, "JLUConnect-Setup-0.10.9-x64.exe");
@@ -439,7 +462,7 @@ mod tests {
         let good_line = format!("{good_sha}  JLUConnect-Setup-0.10.9-x64.exe");
         let bad_line = format!("{bad_sha}  JLUConnect-Setup-0.10.9-x64.exe");
         let server = tokio::spawn(async move {
-            for _ in 0..4 {
+            for _ in 0..6 {
                 let Ok((mut s, _)) = listener.accept().await else {
                     break;
                 };
@@ -455,7 +478,7 @@ mod tests {
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
+                    body.len() + usize::from(req.starts_with("GET /interrupted.exe"))
                 );
                 let _ = s.write_all(resp.as_bytes()).await;
                 let _ = s.write_all(body).await;
@@ -487,6 +510,17 @@ mod tests {
         .await
         .unwrap_err();
         assert!(err.contains("SHA-256"));
+        let interrupted = download_and_verify_from(
+            &client,
+            &format!("{base}/interrupted.exe"),
+            &format!("{base}/good.sha256"),
+            &dir,
+            "JLUConnect-Setup-0.10.9-x64.exe",
+        )
+        .await;
+        assert!(interrupted.is_err());
+        assert!(!dir.join("JLUConnect-Setup-0.10.9-x64.exe.part").exists());
+        assert_eq!(std::fs::read(&ok_path).unwrap(), payload);
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }

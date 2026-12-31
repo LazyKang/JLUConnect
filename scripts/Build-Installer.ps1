@@ -14,9 +14,20 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (!$SourceDir) { $SourceDir = Join-Path $root 'out' }
 if (!$OutputDir) { $OutputDir = Join-Path $root 'out\installer' }
+$SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+$OutputDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 
 $version = (Get-Content -LiteralPath (Join-Path $root 'src-tauri\tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
 if (!$version) { throw '无法读取版本号。' }
+
+# Build-Rust can stage a new version in out\next while out still holds the old one.
+$desktop = Join-Path $SourceDir 'jlu-connect.exe'
+$cli = Join-Path $SourceDir 'jlu-cli.exe'
+$desktopVersion = (Get-Item -LiteralPath $desktop).VersionInfo.ProductVersion
+$cliHelp = & $cli --help
+if ($LASTEXITCODE -ne 0 -or $desktopVersion -ne $version -or !($cliHelp -join ' ').Contains(" $version ")) {
+    throw "打包目录中的桌面端或命令行版本与 $version 不符。请先构建，或用 -SourceDir 指定新版所在的完整目录。"
+}
 
 $iscc = $null
 $cmd = Get-Command iscc.exe -ErrorAction SilentlyContinue
@@ -24,7 +35,8 @@ if ($cmd) { $iscc = $cmd.Source }
 if (!$iscc) {
     foreach ($candidate in @(
         (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'),
-        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
     )) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
             $iscc = $candidate
@@ -38,10 +50,7 @@ if (!$iscc) {
 
 if ($Sign) {
     $signScript = Join-Path $PSScriptRoot 'Sign-Binaries.ps1'
-    & $signScript -Files @(
-        (Join-Path $SourceDir 'jlu-connect.exe'),
-        (Join-Path $SourceDir 'jlu-cli.exe')
-    )
+    & $signScript -Files @($desktop, $cli)
 }
 
 $null = [IO.Directory]::CreateDirectory($OutputDir)

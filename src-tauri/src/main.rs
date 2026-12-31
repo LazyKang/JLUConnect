@@ -29,6 +29,7 @@ fn is_active(status: &str) -> bool {
 struct Desktop {
     controller: Controller,
     checking: bool,
+    update: tokio::sync::Mutex<Option<jlu_core::update::UpdateInfo>>,
 }
 #[tauri::command]
 fn snapshot(d: tauri::State<'_, Desktop>) -> Snapshot {
@@ -119,8 +120,48 @@ async fn import_portal(
     session: BillingSession,
     text: String,
 ) -> Result<Value, String> {
-    d.controller
-        .ask(Command::ImportPortalText { session, text })
+    apply_portal(&d.controller, session, text).await
+}
+
+async fn apply_portal(
+    controller: &Controller,
+    session: BillingSession,
+    text: String,
+) -> Result<Value, String> {
+    let view = controller.snapshot();
+    if view.status != "online" || view.billing_session() != session {
+        return Err("连接或账号已变化，请重新同步".into());
+    }
+    let (info, matched) = session.portal_preview(&text)?;
+    let mut confirmed = false;
+    if !matched && !view.demo {
+        let mut fields = Vec::new();
+        if let Some(cents) = info.balance_cents {
+            fields.push(format!("余额：{:.2} 元", cents as f64 / 100.0));
+        }
+        if let Some(mac) = info.registered_mac {
+            fields.push(format!("登记 MAC：{mac}"));
+        }
+        let message = format!(
+            "无法核对营业厅账号。确认将以下数据写入当前连接账号 {} 吗？\n\n{}",
+            view.session_hint,
+            fields.join("\n")
+        );
+        confirmed = cfg!(windows)
+            && tauri::async_runtime::spawn_blocking(move || native::confirm(&message))
+                .await
+                .unwrap_or(false);
+        if !confirmed {
+            return Err("未确认账号，未写入数据。也可在账户页手动填写".into());
+        }
+    }
+    // Recheck the session inside the engine after the potentially long confirmation.
+    controller
+        .ask(Command::ImportPortalText {
+            session,
+            text,
+            confirmed,
+        })
         .await
 }
 #[tauri::command]
@@ -148,6 +189,7 @@ async fn portal_sync(
             .ask(Command::ImportPortalText {
                 session,
                 text: "账户余额：60.00 元 MAC：02:00:00:00:00:01".into(),
+                confirmed: false,
             })
             .await;
     }
@@ -167,7 +209,7 @@ async fn portal_sync(
     let sync_script = r#"
 (function(){
   if (window !== window.top || location.origin !== 'https://ip.jlu.edu.cn') return;
-  let last = '';
+  let last = '', pending = '';
   function scan() {
     if (!document.body) return;
     const raw = (document.body.innerText || '').trim();
@@ -176,9 +218,21 @@ async fn portal_sync(
     const hasMac = /([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}/.test(raw);
     const looksLikeInfo = /info\.php/i.test(location.pathname) || (hasBalance && (hasMac || /套餐|计费|用户信息|缴费记录/.test(raw)));
     if (!looksLikeInfo) return;
-    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(s => s && /(余额|剩余|预存|MAC|物理地址|网卡|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12})/i.test(s));
-    const snippet = lines.join(' | ').slice(0, 380);
-    if (snippet && snippet !== last) {
+    const lines = raw.split(/[\r\n|]+/).map(s => s.trim()).filter(Boolean);
+    const labels = /账号|帐号|用户名|username|account|余额|剩余金额|预存款|balance|\bfee\b|mac|物理地址|网卡|(?:[\da-f]{2}[:-]){5}[\da-f]{2}/i;
+    const parts = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!labels.test(lines[i])) continue;
+      parts.push(lines[i]);
+      if (/(?:账号|帐号|用户名|username|account|余额|剩余金额|预存款|balance|fee|mac(?:地址)?|物理地址|网卡)\s*[:：=]?$/i.test(lines[i])) {
+        const next = lines[i+1] || '';
+        if (/^[￥¥+\-.\d\w@:*：\s元]+$/.test(next)) parts.push(next);
+      }
+    }
+    const snippet = parts.join(' | ');
+    // Wait for a stable result before importing a page that is still rendering.
+    if (snippet !== pending) { pending = snippet; return; }
+    if (snippet && snippet !== last && snippet.length <= 1500) {
       last = snippet;
       document.title = '__JLU_PORTAL_SYNC__:' + snippet;
       setTimeout(() => { if (document.title.startsWith('__JLU_PORTAL_SYNC__:')) document.title = '吉连 · 营业厅同步'; }, 150);
@@ -219,9 +273,18 @@ async fn portal_sync(
             let pending = synced.clone();
             let app_emit = app_for_title.clone();
             tauri::async_runtime::spawn(async move {
-                match c.ask(Command::ImportPortalText { session, text }).await {
-                    Ok(_) => {
-                        let _ = app_emit.emit("notice", "已从营业厅同步余额与登记 MAC");
+                match apply_portal(&c, session, text).await {
+                    Ok(result) => {
+                        let message = match (
+                            result["balanceCents"].is_number(),
+                            result["registeredMac"].is_string(),
+                        ) {
+                            (true, true) => "已从营业厅同步余额与登记 MAC",
+                            (true, false) => "仅同步了余额，登记 MAC 未更改",
+                            (false, true) => "仅同步了登记 MAC，余额未更改",
+                            _ => "未识别到可同步的数据",
+                        };
+                        let _ = app_emit.emit("notice", message);
                         let _ = win.close();
                     }
                     Err(message) => {
@@ -296,20 +359,14 @@ async fn start_speed(
     d.controller.ask(Command::StartSpeed(options)).await
 }
 #[tauri::command]
-async fn install_update(
-    d: tauri::State<'_, Desktop>,
-    installer_url: String,
-    sha256_url: String,
-    installer_name: String,
-) -> Result<Value, String> {
-    let demo = d.controller.snapshot().demo;
-    let msg = jlu_core::update::download_and_launch(
-        installer_url,
-        sha256_url,
-        installer_name,
-        demo,
-    )
-    .await?;
+async fn install_update(d: tauri::State<'_, Desktop>, version: String) -> Result<Value, String> {
+    let mut pending = d.update.try_lock().map_err(|_| "正在检查或安装更新")?;
+    let info = pending
+        .as_ref()
+        .filter(|info| info.latest == version && info.can_auto_install)
+        .ok_or("更新信息已失效，请重新检查更新")?;
+    let msg = jlu_core::update::download_and_launch(info).await?;
+    *pending = None;
     Ok(serde_json::json!({ "message": msg }))
 }
 #[tauri::command]
@@ -341,9 +398,15 @@ async fn action(
         "export_diag" => return d.controller.diagnose(true).await,
         "refresh_gateway" => return d.controller.refresh_gateway().await,
         "check_update" => {
+            let mut pending = d.update.try_lock().map_err(|_| "正在检查或安装更新")?;
+            *pending = None;
             let demo = d.controller.snapshot().demo;
             let info = jlu_core::update::check(demo).await?;
-            return Ok(serde_json::json!(info));
+            let result = serde_json::json!(info);
+            if info.can_auto_install {
+                *pending = Some(info);
+            }
+            return Ok(result);
         }
         "open_releases" if !d.checking => {
             native::open_releases();
@@ -843,7 +906,7 @@ async fn check_cli() -> bool {
     if server.is_finished() {
         return false;
     }
-    for op in ["status", "logout", "login", "doctor"] {
+    for op in ["status", "logout", "login", "doctor", "quit"] {
         let result = tokio::task::spawn_blocking(move || {
             let path = std::env::current_exe().ok()?.with_file_name("jlu-cli.exe");
             use std::os::windows::process::CommandExt;
@@ -856,16 +919,20 @@ async fn check_cli() -> bool {
                 return None;
             }
             let v = serde_json::from_slice::<Value>(&r.stdout).ok()?;
-            (v["demo"] == true && (op != "logout" || v["status"] == "offline")).then_some(())
+            (v["demo"] == true
+                && (op != "logout" || v["status"] == "offline")
+                && (op != "quit" || v["quitting"] == true))
+                .then_some(())
         })
         .await;
         if !matches!(result, Ok(Some(()))) {
             return false;
         }
     }
-    let _ = c.ask(Command::Quit).await;
-    server.abort();
-    true
+    matches!(
+        tokio::time::timeout(Duration::from_secs(2), server).await,
+        Ok(Ok(Ok(())))
+    ) && c.ask(Command::Quit).await.is_ok()
 }
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -920,6 +987,7 @@ fn main() -> ExitCode {
         .manage(Desktop {
             controller: c.clone(),
             checking: check,
+            update: tokio::sync::Mutex::new(None),
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
@@ -949,8 +1017,11 @@ fn main() -> ExitCode {
             let opened = handle.clone();
             let err_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                if let Err(e) = ipc::serve(c, demo, move || open_window(&opened)).await {
-                    let _ = err_handle.emit("notice", e);
+                match ipc::serve(c, demo, move || open_window(&opened)).await {
+                    Ok(()) => exit(&err_handle),
+                    Err(e) => {
+                        let _ = err_handle.emit("notice", e);
+                    }
                 }
             });
             if !hidden {

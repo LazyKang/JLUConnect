@@ -21,7 +21,9 @@ async fn main() -> ExitCode {
         match arg.as_str() {
             "--demo" => demo = true,
             "--json" => json = true,
-            "login" | "logout" | "status" | "doctor" | "show" if op.is_none() => op = Some(arg),
+            "login" | "logout" | "status" | "doctor" | "show" | "quit" if op.is_none() => {
+                op = Some(arg)
+            }
             "--help" | "-h" => {
                 op = None;
                 break;
@@ -33,7 +35,7 @@ async fn main() -> ExitCode {
         }
     }
     let Some(op) = op else {
-        println!("吉连 {} · jlu-cli status | login | logout | doctor | show  [--json] [--demo]\n通过当前用户的本地管道控制同目录的 Rust 客户端。login 只使用已保存的账号。",env!("CARGO_PKG_VERSION"));
+        println!("吉连 {} · jlu-cli status | login | logout | doctor | show | quit  [--json] [--demo]\n通过当前用户的本地管道控制同目录的 Rust 客户端。login 只使用已保存的账号。quit 正常退出并保留下次自动登录设置。",env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     };
     let mut result = ipc::send(&op, demo).await;
@@ -52,6 +54,8 @@ async fn main() -> ExitCode {
         Ok(v) => {
             if json {
                 println!("{v}")
+            } else if op == "quit" {
+                println!("已请求退出吉连")
             } else if let Some(checks) = v["checks"].as_array() {
                 for row in checks {
                     println!(

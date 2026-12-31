@@ -204,8 +204,6 @@ export interface UpdateInfo {
   notes: string
   releaseUrl: string
   installerName: string
-  installerUrl: string
-  sha256Url: string
   canAutoInstall: boolean
   portable: boolean
   demo: boolean
@@ -227,9 +225,8 @@ export const api = {
     invoke<ParsedPortalInfo>('import_portal', { session: billingSession(view), text }),
   portalSync: (view: Snapshot) => invoke('portal_sync', { session: billingSession(view) }),
   repair: (op: string) => invoke<{ message: string }>('repair', { op }),
-  importConfig: (text: string) => invoke<{ ok: boolean }>('import_config', { text }),
-  installUpdate: (installerUrl: string, sha256Url: string, installerName: string) =>
-    invoke<{ message: string }>('install_update', { installerUrl, sha256Url, installerName }),
+  importConfig: (text: string) => invoke<{ ok: boolean; notes: string[] }>('import_config', { text }),
+  installUpdate: (version: string) => invoke<{ message: string }>('install_update', { version }),
   save: (prefs: Prefs) => invoke('save', { prefs }),
   startSpeed: (options: SpeedOptions) => invoke('start_speed', { options }),
   action: <T = void>(op: string) => invoke<T>('action', { op }),

@@ -165,24 +165,28 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
           if (cmd === 'import_config') {
             if (payload.text === '{bad') throw '配置备份格式无效，请粘贴吉连导出的 JSON 配置'
             window.__importedConfig = payload.text
-            return { ok: true }
+            const prefs = JSON.parse(payload.text).preferences
+            if (state.status === 'online' && prefs.serverIp)
+              return { ok: true, notes: ['认证服务器未更改，请断开后重新导入'] }
+            if (state.status === 'offline') Object.assign(state.preferences, prefs)
+            return { ok: true, notes: [] }
           }
-          if (cmd === 'action' && payload.op === 'check_update')
+          if (cmd === 'action' && payload.op === 'check_update') {
+            if (window.__failUpdateCheck) throw '检查更新超时，请重试'
             return {
-              current: '0.10.2',
+              current: '0.10.4',
               latest: '0.10.9',
               hasUpdate: true,
               notes: '测试新版本更新说明',
               releaseUrl: 'https://github.com/LazyKang/JLUConnect/releases/tag/v0.10.9',
               installerName: 'JLUConnect-Setup-0.10.9-x64.exe',
-              installerUrl: 'https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe',
-              sha256Url: 'https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe.sha256',
               canAutoInstall: true,
               portable: false,
               demo: true,
             }
+          }
           if (cmd === 'install_update') {
-            window.__installedUpdate = payload.installerName
+            window.__installedUpdate = payload
             return { message: '校验通过，正在启动覆盖安装…' }
           }
           if (cmd === 'action' && payload.op === 'connectivity') return health
@@ -241,7 +245,10 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
                 estimatedBalanceCents: cents, syncedBalanceCents: cents })
             }
           }
-          if (cmd === 'save') state.preferences = payload.prefs
+          if (cmd === 'save') {
+            state.preferences = payload.prefs
+            window.__savedPort = payload.prefs.serverPort
+          }
           if (cmd === 'login') {
             state.status = 'online'
             if (payload.remember) {
@@ -371,9 +378,16 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     assert.deepEqual(await page.evaluate(() => window.__portalOwner), owner)
     await nav('设置')
     await button('检查更新').click()
-    await page.getByText('发现新版本 v0.10.9（当前 v0.10.2）', { exact: true }).waitFor()
+    await page.getByText('发现新版本 v0.10.9（当前 v0.10.4）', { exact: true }).waitFor()
+    await page.evaluate(() => { window.__failUpdateCheck = true })
+    await button('检查更新').click()
+    await page.locator('[data-view="settings"]').getByText('检查更新超时，请重试').waitFor()
+    assert.equal(await button('下载并覆盖安装').count(), 0)
+    await page.evaluate(() => { window.__failUpdateCheck = false })
+    await button('检查更新').click()
     await button('下载并覆盖安装').click()
-    assert.equal(await page.evaluate(() => window.__installedUpdate), 'JLUConnect-Setup-0.10.9-x64.exe')
+    assert.deepEqual(await page.evaluate(() => window.__installedUpdate), { version: '0.10.9' })
+    await button('下载并覆盖安装').waitFor({ state: 'hidden' })
     await button('导出配置').click()
     await page.getByText('配置备份导出失败', { exact: false }).waitFor()
     await page.evaluate(() => { window.__exportPath = 'exports/test.json' })
@@ -390,6 +404,11 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await page.getByText('配置备份格式无效', { exact: false }).waitFor()
     assert.ok(await input.isVisible())
     assert.equal(await input.inputValue(), '{bad')
+    const networkBackup = JSON.stringify({ preferences: { serverIp: '192.0.2.7', serverPort: 62440 } })
+    await input.fill(networkBackup)
+    await button('确认导入').click()
+    await page.getByText('认证服务器未更改，请断开后重新导入', { exact: true }).waitFor()
+    assert.equal(await input.inputValue(), networkBackup)
     await page.getByPlaceholder('粘贴吉连导出的配置 JSON 内容').fill('{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}')
     await button('确认导入').click()
     assert.ok((await page.evaluate(() => window.__importedConfig)).includes('0.9.0'))
@@ -410,6 +429,27 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await button('开始测速').waitFor()
     await nav('概览')
     await button('断开').click()
+    await button('设置').click()
+    await button('检查更新').waitFor()
+    assert.equal(await page.getByText('认证服务器未更改，请断开后重新导入', { exact: true }).count(), 0)
+    const port = page.getByRole('spinbutton', { name: 'UDP 端口' })
+    const previousPort = await page.evaluate(() => window.__savedPort)
+    for (const invalid of ['0', '1.5', '65536', '']) {
+      await port.fill(invalid)
+      await button('保存').click()
+      await page.getByText('UDP 端口须为 1 至 65535 的整数', { exact: true }).waitFor()
+      assert.equal(await page.evaluate(() => window.__savedPort), previousPort)
+    }
+    await port.fill('65535')
+    await button('保存').click()
+    await page.waitForFunction(() => window.__savedPort === 65535)
+    await button('导入配置').click()
+    await input.fill(networkBackup)
+    await button('确认导入').click()
+    await input.waitFor({ state: 'hidden' })
+    assert.equal(await port.inputValue(), '62440')
+    assert.equal(await page.getByPlaceholder('10.100.61.3').inputValue(), '192.0.2.7')
+    await button('返回登录').click()
     await page.getByPlaceholder('吉大邮箱前缀').fill('example')
     await page.locator('input[type=password]').fill('local-test-only')
     await capture('login')

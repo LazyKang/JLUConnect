@@ -292,6 +292,7 @@ export function useClient() {
   async function checkUpdate() {
     if (checkingUpdate.value || installingUpdate.value) return
     checkingUpdate.value = true
+    updateInfo.value = null
     updateError.value = ''
     try {
       const info = await api.action<UpdateInfo>('check_update')
@@ -306,10 +307,11 @@ export function useClient() {
   }
   async function installUpdate() {
     const info = updateInfo.value
-    if (!info || installingUpdate.value) return
+    if (!info?.canAutoInstall || checkingUpdate.value || installingUpdate.value) return
     installingUpdate.value = true
     try {
-      const res = await api.installUpdate(info.installerUrl, info.sha256Url, info.installerName)
+      const res = await api.installUpdate(info.latest)
+      updateInfo.value = null
       tell(res?.message || '正在启动覆盖安装…')
     } catch (e) {
       tell(e)
@@ -318,12 +320,23 @@ export function useClient() {
     }
   }
   const openReleases = () => run(() => api.action('open_releases'))
+  const importNotes = ref<string[]>([])
   async function importConfig(raw: string) {
+    importNotes.value = []
     if (!raw.trim()) {
       tell('请先粘贴导出的配置 JSON')
       return false
     }
-    return run(() => api.importConfig(raw), '配置已导入（保留现有账号与密码）')
+    const ok = await run(async () => {
+      const result = await api.importConfig(raw)
+      importNotes.value = result.notes ?? []
+      tell(importNotes.value.length ? '部分配置已导入，请查看下方说明' : '配置已导入（保留现有账号与密码）')
+    })
+    if (ok) {
+      serverIp.value = prefs.value?.serverIp ?? ''
+      serverPort.value = prefs.value?.serverPort ?? 61440
+    }
+    return ok
   }
   async function selectAccount(id: string) {
     await run(() => api.manageAccount('select', id), '已切换默认账号')
@@ -338,10 +351,12 @@ export function useClient() {
     }
   }
   async function saveServer() {
-    await save({
-      serverIp: serverIp.value.trim(),
-      serverPort: Number(serverPort.value) || 61440,
-    })
+    const port = Number(serverPort.value)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      tell('UDP 端口须为 1 至 65535 的整数')
+      return
+    }
+    await save({ serverIp: serverIp.value.trim(), serverPort: port })
   }
   async function resetServer() {
     serverIp.value = ''
@@ -567,6 +582,7 @@ export function useClient() {
     exportCsv,
     exportConfig,
     importConfig,
+    importNotes,
     updateInfo,
     checkingUpdate,
     installingUpdate,

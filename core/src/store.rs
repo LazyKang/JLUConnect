@@ -360,72 +360,80 @@ fn find_delimited_mac(s: &str) -> Option<String> {
     None
 }
 
-fn find_compact_mac(s: &str) -> Option<String> {
-    let bytes = s.as_bytes();
-    if bytes.len() < 12 {
-        return None;
-    }
-    for i in 0..=bytes.len() - 12 {
-        let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
-        let next_ok = i + 12 == bytes.len() || !bytes[i + 12].is_ascii_alphanumeric();
-        if prev_ok
-            && next_ok
-            && bytes[i..i + 12].iter().all(|b| b.is_ascii_hexdigit())
-            && bytes[i..i + 12].iter().any(|b| b.is_ascii_alphabetic())
-        {
-            if let Some(m) = normalize_mac(&s[i..i + 12]) {
-                return Some(m);
+// Table cells and inline labels use different separators. Only consume a value
+// immediately following the label, never an unrelated number later on the page.
+fn portal_fields(text: &str) -> String {
+    text.replace(['|', '\r', '\n'], " ").to_ascii_lowercase()
+}
+
+fn field_value(tail: &str) -> &str {
+    tail.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '='))
+        .split(|c: char| c.is_whitespace() || "，,;；、()（）".contains(c))
+        .next()
+        .unwrap_or("")
+}
+
+pub fn portal_owner_matches(text: &str, session_id: &str) -> Result<bool, String> {
+    let fields = portal_fields(text);
+    let mut matched = false;
+    for label in ["账号", "帐号", "用户名", "username", "account"] {
+        for (i, _) in fields.match_indices(label) {
+            if label.is_ascii() && fields[..i].ends_with(|c: char| c.is_ascii_alphanumeric()) {
+                continue;
             }
+            let tail = &fields[i + label.len()..];
+            if !tail.starts_with(|c: char| c.is_whitespace() || matches!(c, ':' | '：' | '=')) {
+                continue;
+            }
+            let user = field_value(tail);
+            if user.is_empty()
+                || matches!(user, "-" | "--" | "balance" | "status" | "null")
+                || !user
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "._-@".contains(c))
+            {
+                continue;
+            }
+            let name = user.strip_suffix("@jlu.edu.cn").unwrap_or(user);
+            if account_id(name) != session_id
+                && account_id(user) != session_id
+                && (name.contains('@') || account_id(&format!("{name}@jlu.edu.cn")) != session_id)
+            {
+                return Err("营业厅账号与当前连接账号不一致，未写入任何数据".into());
+            }
+            matched = true;
         }
     }
-    None
+    Ok(matched)
 }
 
 pub fn parse_portal_text(text: &str) -> ParsedPortalInfo {
-    let balance_keys = [
+    let fields = portal_fields(text);
+    let balance_cents = [
         "账户余额",
         "网费余额",
         "当前余额",
+        "剩余金额",
         "预存款",
         "余额",
         "balance",
         "fee",
-    ];
-    let mut balance_cents = None;
-    for line in text.lines() {
-        let lower = line.to_lowercase();
-        for key in balance_keys {
-            if let Some(idx) = lower.find(key) {
-                let tail_start = idx + key.len();
-                if let Some(c) = line
-                    .get(tail_start..)
-                    .and_then(parse_signed_amount_after)
-                    .or_else(|| lower.get(tail_start..).and_then(parse_signed_amount_after))
-                {
-                    balance_cents = Some(c);
-                    break;
-                }
-            }
-        }
-        if balance_cents.is_some() {
-            break;
-        }
-    }
-
-    let mut registered_mac = None;
-    for line in text.lines() {
-        let lower = line.to_lowercase();
-        if lower.contains("mac") || line.contains("物理地址") || line.contains("网卡") {
-            if let Some(m) = find_delimited_mac(line).or_else(|| find_compact_mac(line)) {
-                registered_mac = Some(m);
-                break;
-            }
-        }
-    }
-    if registered_mac.is_none() {
-        registered_mac = find_delimited_mac(text);
-    }
-
+    ]
+    .into_iter()
+    .find_map(|key| {
+        fields
+            .match_indices(key)
+            .find_map(|(i, _)| parse_signed_amount_after(&fields[i + key.len()..]))
+    });
+    let registered_mac = ["mac", "物理地址", "网卡"]
+        .into_iter()
+        .find_map(|key| {
+            fields.match_indices(key).find_map(|(i, _)| {
+                let tail = fields[i + key.len()..].trim_start();
+                normalize_mac(field_value(tail.strip_prefix("地址").unwrap_or(tail)))
+            })
+        })
+        .or_else(|| find_delimited_mac(text));
     ParsedPortalInfo {
         balance_cents,
         registered_mac,
@@ -555,20 +563,31 @@ impl Config {
         self.prefs.validate()?;
         let path = directory.join("settings.json");
         let bytes = serde_json::to_vec_pretty(self).map_err(|_| "设置序列化失败")?;
-        if let Ok(old) = fs::read(&path) {
-            if let Ok(previous) = serde_json::from_slice::<Config>(&old) {
-                let backup = directory.join("settings.json.bak");
-                // Recovery must not resurrect the account and profile just removed.
-                if previous
-                    .accounts
-                    .iter()
-                    .any(|a| !self.accounts.iter().any(|b| b.id == a.id))
-                {
-                    write(&backup, &bytes).map_err(|_| "无法从设置备份中移除账号")?;
-                } else {
-                    let _ = write(&backup, &old);
-                }
+        let backup = directory.join("settings.json.bak");
+        // After recovery the backup may be the only valid copy. Sanitize that
+        // copy as well when the first action after recovery removes a profile.
+        let previous = fs::read(&path).ok().and_then(|old| {
+            let config = serde_json::from_slice::<Config>(&old).ok()?;
+            config.prefs.validate().ok()?;
+            Some((old, config))
+        });
+        if let Some((old, previous)) = previous {
+            if previous
+                .accounts
+                .iter()
+                .any(|a| !self.accounts.iter().any(|b| b.id == a.id))
+                || previous
+                    .account_data
+                    .keys()
+                    .any(|id| !self.account_data.contains_key(id))
+                || (previous.unassigned.is_some() && self.unassigned.is_none())
+            {
+                write(&backup, &bytes).map_err(|_| "无法从设置备份中移除账号")?;
+            } else {
+                let _ = write(&backup, &old);
             }
+        } else if backup.exists() {
+            write(&backup, &bytes).map_err(|_| "无法更新恢复后的设置备份")?;
         }
         write(&path, &bytes).map_err(|_| "本地设置写入失败".into())
     }
@@ -710,10 +729,9 @@ impl History {
             CREATE TABLE IF NOT EXISTS daily_stats(day TEXT PRIMARY KEY,online_secs INTEGER NOT NULL,drops INTEGER NOT NULL);")?;
         let day = Local::now().date_naive().to_string();
         let month_prefix = day[..7].to_string();
-        let month_start = format!("{month_prefix}-01");
         let (month_rx, month_tx): (u64, u64) = db.query_row(
-            "SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM traffic WHERE day>=?",
-            [&month_start],
+            "SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM traffic WHERE substr(day,1,7)=?",
+            [&month_prefix],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let mut h = Self {
@@ -734,8 +752,17 @@ impl History {
         h.flush()?;
         Ok(h)
     }
+    fn month_usage(&self, date: &str) -> (u64, u64) {
+        // A disconnected adapter can go all night without a traffic sample.
+        if self.month_prefix == &date[..7] {
+            (self.month_rx, self.month_tx)
+        } else {
+            (0, 0)
+        }
+    }
     pub fn month_total(&self) -> u64 {
-        self.month_rx.saturating_add(self.month_tx)
+        let (rx, tx) = self.month_usage(&Local::now().date_naive().to_string());
+        rx.saturating_add(tx)
     }
     pub fn add_online_secs(&mut self, secs: u64) {
         if self.day != Local::now().date_naive().to_string() {
@@ -884,8 +911,7 @@ impl History {
                 drops,
             });
         }
-        out.month_rx = self.month_rx;
-        out.month_tx = self.month_tx;
+        (out.month_rx, out.month_tx) = self.month_usage(&today_str);
         let (t_on, _t_drops): (u64, u64) = self.db.query_row(
             "SELECT COALESCE(SUM(online_secs),0),COALESCE(SUM(drops),0) FROM daily_stats WHERE day=?",
             [&today_str],
@@ -1202,6 +1228,72 @@ mod recovery {
         }
         fs::remove_dir(root).unwrap();
     }
+
+    #[test]
+    fn deleted_profiles_stay_deleted_after_a_second_recovery() {
+        let dir = std::env::temp_dir().join(format!("JluRecovery-{}", getrandom::u64().unwrap()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut c = Config::default();
+        c.accounts.push(SavedAccount {
+            id: "synthetic".into(),
+            hint: "s***c".into(),
+            label: String::new(),
+        });
+        c.account_data.insert(
+            "synthetic".into(),
+            AccountData {
+                reminder: "2027-01-01".into(),
+                ..Default::default()
+            },
+        );
+        c.sync_hint();
+        c.save(&dir).unwrap();
+        c.save(&dir).unwrap();
+        let path = dir.join("settings.json");
+        fs::write(&path, b"invalid").unwrap();
+        let mut restored = Config::load(&dir).unwrap();
+        assert!(restored.paused);
+        assert_eq!(restored.remove_accounts(None, |_| Ok(())), 0);
+        restored.save(&dir).unwrap();
+        assert!(Config::load(&dir).unwrap().accounts.is_empty());
+        fs::write(&path, b"invalid").unwrap();
+        let second = Config::load(&dir).unwrap();
+        assert!(second.accounts.is_empty() && second.account_data.is_empty() && !second.startup());
+        for name in ["settings.json", "settings.json.bak"] {
+            fs::remove_file(dir.join(name)).unwrap();
+        }
+        fs::remove_dir(&dir).unwrap();
+    }
+    #[test]
+    fn month_rolls_over_without_an_adapter() {
+        let mut h = History::open(None).unwrap();
+        let previous_month = Local::now()
+            .date_naive()
+            .with_day(1)
+            .unwrap()
+            .pred_opt()
+            .unwrap()
+            .to_string();
+        h.day = previous_month.clone();
+        h.month_prefix = previous_month[..7].into();
+        h.rx = 1_073_741_824;
+        h.month_rx = h.rx;
+        h.flush().unwrap();
+        let rep = h.report().unwrap();
+        assert_eq!(rep.month_rx, 0);
+        assert_eq!(h.month_total(), 0);
+        let stored: u64 =
+            h.db.query_row(
+                "SELECT rx FROM traffic WHERE day=?",
+                [&previous_month],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, 1_073_741_824);
+        h.traffic(1, 0).unwrap();
+        assert_eq!(h.month_total(), 1);
+    }
+
     #[test]
     fn persisted_settings_survive_replace_and_recovered_backup_pauses_login() {
         let mut salt = [0; 8];

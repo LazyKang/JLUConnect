@@ -16,7 +16,9 @@ use windows_sys::Win32::{
     Networking::WinSock::*,
     Security::{Authorization::ConvertSidToStringSidW, Credentials::*, *},
     System::{Registry::*, Threading::*},
-    UI::WindowsAndMessaging::{SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE},
+    UI::WindowsAndMessaging::{
+        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_SETTINGCHANGE,
+    },
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -671,25 +673,44 @@ pub fn migrate_startup_path() -> Result<(), String> {
     Ok(())
 }
 
-pub fn startup(enable: bool) -> Result<(), String> {
-    let path = std::env::current_exe().map_err(|_| "获取启动路径失败")?;
-    let exe_str = path.to_string_lossy().to_string();
-    let portable = path
+const STARTUP_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+fn startup_name(path: &Path) -> String {
+    if path
         .parent()
-        .is_some_and(|p| p.join("portable.flag").is_file());
-    let value_name = if portable {
-        format!("JLUConnect.Rust.{}", short_hash(&exe_str.to_lowercase()))
+        .is_some_and(|p| p.join("portable.flag").is_file())
+    {
+        format!(
+            "JLUConnect.Rust.{}",
+            short_hash(&path.to_string_lossy().to_lowercase())
+        )
     } else {
         "JLUConnect.Rust".to_string()
-    };
+    }
+}
+
+fn owns_startup(path: &Path, value: &str) -> bool {
+    value
+        .trim()
+        .eq_ignore_ascii_case(&format!("\"{}\" --tray", path.display()))
+}
+
+pub fn startup_enabled() -> Result<bool, String> {
+    let path = std::env::current_exe().map_err(|_| "获取启动路径失败")?;
+    Ok(
+        reg_read_string(&wide(STARTUP_KEY), &wide(&startup_name(&path)))
+            .is_some_and(|value| owns_startup(&path, &value)),
+    )
+}
+
+pub fn startup(enable: bool) -> Result<(), String> {
+    let path = std::env::current_exe().map_err(|_| "获取启动路径失败")?;
     let cmd = wide(&format!("\"{}\" --tray", path.display()));
-    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
-    let name = wide(&value_name);
+    let key = wide(STARTUP_KEY);
+    let name = wide(&startup_name(&path));
     if !enable {
-        if let Some(existing) = reg_read_string(&key, &name) {
-            if !existing.to_lowercase().contains(&exe_str.to_lowercase()) {
-                return Ok(());
-            }
+        if !reg_read_string(&key, &name).is_some_and(|existing| owns_startup(&path, &existing)) {
+            return Ok(());
         }
     }
     let code = unsafe {
@@ -843,6 +864,22 @@ pub(crate) fn echo_from(source: Ipv4Addr, target: Ipv4Addr) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn startup_only_tracks_the_current_installation() {
+        let path = Path::new(r"D:\test dir\jlu-connect.exe");
+        assert!(owns_startup(
+            path,
+            r#""D:\Test Dir\jlu-connect.exe" --tray"#
+        ));
+        assert!(!owns_startup(
+            path,
+            r#""E:\test dir\jlu-connect.exe" --tray"#
+        ));
+        assert!(!owns_startup(
+            path,
+            r#""D:\test dir\jlu-connect.exe" --demo"#
+        ));
+    }
     #[test]
     fn startup_relocation_only_matches_the_previous_project_output() {
         let exe = Path::new(r"D:\test\out\jlu-connect.exe");

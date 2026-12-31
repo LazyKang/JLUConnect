@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import type { Client } from '../useClient'
 import { version as appVersion } from '../../package.json'
-import { Activity, CircleUserRound, Settings2, ArrowLeft, Check, RefreshCw, ChevronRight, CirclePower, AlertCircle, ShieldCheck, PlugZap, Eye, EyeOff, Info, EthernetPort, FlaskConical, CircleCheck, CircleAlert } from 'lucide-vue-next'
+import { Activity, CircleUserRound, Settings2, ArrowLeft, RefreshCw, ChevronRight, CirclePower, AlertCircle, ShieldCheck, PlugZap, Eye, EyeOff, Info, EthernetPort, FlaskConical, CircleCheck, CircleAlert } from 'lucide-vue-next'
+import SettingsView from './SettingsView.vue'
 import Campus from '../components/Campus.vue'
 import AccountList from '../components/AccountList.vue'
 import Button from '../components/Button.vue'
@@ -21,18 +22,13 @@ const {
   savedAccounts,
   requestRemoval,
   usingSaved,
-  themeModes,
-  accents,
   retryText,
-  save,
   cancelSwitch,
   connect,
   portal,
   wifiPortal,
   demo,
   selectAccount,
-  saveServer,
-  resetServer,
   prompt,
   openPreLogin,
   password,
@@ -40,8 +36,6 @@ const {
   remember,
   switching,
   busy,
-  serverIp,
-  serverPort,
   report,
   loadingDiag,
   diagnose,
@@ -285,86 +279,7 @@ const {
         @remove="requestRemoval"
         @clear="prompt('forget')"
       />
-      <section v-else class="stack settings">
-        <article class="card pad">
-          <div class="row card-title">
-            <EthernetPort :size="17" />
-            <h3>有线网卡</h3>
-          </div>
-          <select
-            aria-label="绑定网卡"
-            :value="prefs.adapterId"
-            :disabled="active || busy || state.demo"
-            @change="save({ adapterId: ($event.target as HTMLSelectElement).value })"
-          >
-            <option value="">自动选择物理有线网卡</option>
-            <option v-if="prefs.adapterId && !selected" :value="prefs.adapterId">
-              原绑定网卡暂不可用
-            </option>
-            <option v-for="a in state.adapters" :key="a.id" :value="a.id">
-              {{ a.name }} · {{ a.ip || '无地址' }}
-            </option>
-          </select>
-        </article>
-        <article class="card pad">
-          <h3>高级 · 认证服务器</h3>
-          <div class="server-grid">
-            <label class="caption">
-              服务器 IPv4
-              <input
-                v-model.trim="serverIp"
-                placeholder="10.100.61.3"
-                :disabled="active || busy || state.demo"
-              />
-            </label>
-            <label class="caption">
-              UDP 端口
-              <input
-                type="number"
-                min="1"
-                max="65535"
-                v-model.number="serverPort"
-                :disabled="active || busy || state.demo"
-              />
-            </label>
-          </div>
-          <div class="row date quick-dates">
-            <Button size="sm" variant="primary" :disabled="active || busy || state.demo" @click="saveServer">保存</Button>
-            <Button size="sm" variant="ghost" :disabled="active || busy || state.demo" @click="resetServer">恢复默认</Button>
-          </div>
-        </article>
-        <article class="card pad">
-          <h3>外观</h3>
-          <div class="setting">
-            <span>主题模式</span>
-            <div class="segmented">
-              <button
-                v-for="t in themeModes"
-                :key="t.key"
-                :class="{ picked: prefs.theme === t.key }"
-                @click="save({ theme: t.key })"
-              >
-                <component :is="t.icon" :size="13" />{{ t.label }}
-              </button>
-            </div>
-          </div>
-          <div class="setting">
-            <span>强调色</span>
-            <div class="swatches">
-              <button
-                v-for="a in accents"
-                :key="a.key"
-                :title="a.label"
-                :aria-label="a.label"
-                :style="{ background: a.color }"
-                @click="save({ accent: a.key })"
-              >
-                <Check v-if="prefs.accent === a.key" :size="14" />
-              </button>
-            </div>
-          </div>
-        </article>
-      </section>
+      <SettingsView v-else :client="client" pre-login />
     </div>
   </template>
 </template>

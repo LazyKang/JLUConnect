@@ -81,6 +81,38 @@ impl Machine {
             self.state("paused", reason.message());
         }
     }
+    fn link_usable(&self, a: &Adapter) -> bool {
+        a.ready()
+            || (a.link_ready()
+                && (self.binding.is_some()
+                    || !self.config.prefs.adapter_id.is_empty()
+                    || self.view.adapters.len() == 1))
+    }
+    pub(super) fn initial_binding(&self, fresh: bool) -> Result<Option<String>, Failure> {
+        match self.view.selected.as_ref() {
+            Some(a) if self.link_usable(a) => Ok(Some(a.id.clone())),
+            _ if !fresh => {
+                // A saved login can wait for USB Ethernet or DHCP. Auto selection
+                // stays unbound until a single usable adapter can be chosen.
+                let pinned = &self.config.prefs.adapter_id;
+                Ok((!pinned.is_empty()).then(|| pinned.clone()))
+            }
+            Some(_) => Err(Failure::NetworkUnavailable),
+            None => Err(Failure::AdapterMissing),
+        }
+    }
+    fn wait_for_link(&mut self) {
+        let message = match self.view.selected.as_ref() {
+            None if self.binding.is_none() && self.view.adapters.len() > 1 => {
+                "有多张网卡，等待唯一可用路由。也可取消连接后在设置中选择网卡"
+            }
+            None if self.binding.is_some() => "等待已绑定的有线网卡恢复",
+            None => "等待系统识别有线网卡",
+            Some(a) if !a.up => "等待接入网线",
+            Some(_) => "等待有线网卡取得 IPv4 地址",
+        };
+        self.state("waiting", message);
+    }
     pub(super) fn connect(
         &mut self,
         user: String,
@@ -95,31 +127,18 @@ impl Machine {
             let g = platform::single_instance("")?;
             let fresh = !user.is_empty() || !pass.is_empty();
             let (_, server_port) = self.config.prefs.resolved_server();
-            // Once chosen, never switch a live or reconnecting session to another adapter.
-            // On boot a remembered adapter may still be acquiring a DHCP address.
-            let binding = match self.view.selected.as_ref() {
-                Some(a)
-                    if a.ready()
-                        || (!self.config.prefs.adapter_id.is_empty() && a.link_ready())
-                        || (self.view.adapters.len() == 1 && a.link_ready()) =>
-                {
-                    if platform::port_owner_on(a.ip, server_port)?.is_some() {
-                        return Err(Failure::PortOccupied);
-                    }
-                    if !a.routed {
-                        crate::log::warn(
+            let binding = self.initial_binding(fresh)?;
+            if let Some(a) = self.view.selected.as_ref().filter(|a| self.link_usable(a)) {
+                if platform::port_owner_on(a.ip, server_port)?.is_some() {
+                    return Err(Failure::PortOccupied);
+                }
+                if !a.routed {
+                    crate::log::warn(
                             "route",
                             "当前默认路由未指向所选有线网卡（可能开启了代理/TUN），继续尝试直连绑定网卡",
                         );
-                    }
-                    a.id.clone()
                 }
-                _ if !fresh && !self.config.prefs.adapter_id.is_empty() => {
-                    self.config.prefs.adapter_id.clone()
-                }
-                Some(_) => return Err(Failure::NetworkUnavailable),
-                None => return Err(Failure::AdapterMissing),
-            };
+            }
             let dir = self.dir.as_ref().ok_or(Failure::Storage)?;
             let login = if fresh {
                 Login::new(user, pass.to_string())?
@@ -129,7 +148,7 @@ impl Machine {
             self.view.session_account_id = store::account_id(&login.user);
             self.view.temporary_account = fresh;
             self.view.session_hint = store::mask(&login.user);
-            self.binding = Some(binding);
+            self.binding = binding;
             self.remember_after_success = remember && fresh;
             self.active = Some(Arc::new(login));
             self.guard = Some(g);
@@ -142,6 +161,8 @@ impl Machine {
             return Err(Failure::Storage);
         }
         self.view.attempts = 0;
+        self.view.failure = None;
+        self.adapter_ticks = 0;
         self.wanted = true;
         self.start_worker();
         Ok(())
@@ -151,16 +172,11 @@ impl Machine {
             return;
         }
         self.refresh();
-        let Some(a) = self.view.selected.clone().filter(|ad| {
-            if self.binding.is_some() {
-                ad.link_ready()
-            } else {
-                ad.ready()
-            }
-        }) else {
-            self.state("waiting", "等待已绑定的校园网网卡恢复");
+        let Some(a) = self.view.selected.clone().filter(|ad| self.link_usable(ad)) else {
+            self.wait_for_link();
             return;
         };
+        self.binding.get_or_insert_with(|| a.id.clone());
         self.loss_ticks = 0;
         self.generation += 1;
         self.view.generation = self.generation;
@@ -354,15 +370,7 @@ impl Machine {
                     .is_some_and(|a| a.id == w.adapter && a.ip == w.ip && a.link_ready())
             });
             let recovered = match (old.as_ref(), new.as_ref()) {
-                (Some(a), Some(b)) => {
-                    a.id == b.id
-                        && a.ip == b.ip
-                        && if self.binding.is_some() {
-                            b.link_ready()
-                        } else {
-                            b.ready()
-                        }
-                }
+                (Some(a), Some(b)) => a.id == b.id && a.ip == b.ip && self.link_usable(b),
                 _ => false,
             };
             if self.worker.is_some() {
@@ -387,6 +395,9 @@ impl Machine {
                     self.loss_ticks = 0;
                 }
             } else if self.view.status == "waiting" {
+                if !recovered {
+                    self.wait_for_link();
+                }
                 self.adapter_ticks = if recovered { self.adapter_ticks + 1 } else { 0 };
                 if self.adapter_ticks >= 2 {
                     self.adapter_ticks = 0;

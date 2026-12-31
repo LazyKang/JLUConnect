@@ -6,7 +6,7 @@ import { Check, EthernetPort, FolderOpen, Download, Upload, RefreshCw, ExternalL
 import Toggle from '../components/Toggle.vue'
 import Button from '../components/Button.vue'
 
-const props = defineProps<{ client: Client }>()
+const props = defineProps<{ client: Client; preLogin?: boolean }>()
 const {
   state,
   prefs,
@@ -19,6 +19,7 @@ const {
   openLogs,
   exportConfig,
   importConfig,
+  importNotes,
   updateInfo,
   checkingUpdate,
   installingUpdate,
@@ -34,8 +35,9 @@ const {
 } = props.client
 const showImport = ref(false)
 const importText = ref('')
+importNotes.value = []
 async function submitImport() {
-  if (await importConfig(importText.value)) {
+  if ((await importConfig(importText.value)) && !importNotes.value.length) {
     importText.value = ''
     showImport.value = false
   }
@@ -44,7 +46,7 @@ async function submitImport() {
 
 <template>
   <section v-if="state && prefs" class="stack settings" data-view="settings">
-    <div class="page-head">
+    <div v-if="!preLogin" class="page-head">
       <h1>偏好设置</h1>
     </div>
     <article class="card pad">
@@ -167,6 +169,8 @@ async function submitImport() {
     <article class="card pad">
       <h3>配置备份与恢复</h3>
       <p class="caption explain">仅包含界面、连接偏好与提醒日期，绝不包含账号与密码。</p>
+      <p v-if="active" class="caption">连接期间会保留当前网卡和认证服务器。断开后可在登录页的设置中完整导入。</p>
+      <p v-for="note in importNotes" :key="note" class="caption warn">{{ note }}</p>
       <div class="row date quick-dates">
         <Button size="sm" :disabled="busy" @click="exportConfig"><Download :size="13" />导出配置</Button>
         <Button size="sm" variant="ghost" :disabled="busy" @click="showImport = !showImport"
@@ -176,6 +180,7 @@ async function submitImport() {
       <div v-if="showImport" class="calibrate-box">
         <textarea
           v-model="importText"
+          @input="importNotes = []"
           class="portal-paste"
           rows="4"
           placeholder="粘贴吉连导出的配置 JSON 内容"
@@ -226,6 +231,9 @@ async function submitImport() {
         </p>
         <p v-if="updateInfo.hasUpdate && updateInfo.portable" class="caption">
           当前为便携模式，请前往发布页下载新版压缩包覆盖。
+        </p>
+        <p v-if="updateInfo.canAutoInstall" class="caption">
+          升级会短暂断网并重新打开吉连。是否自动连接取决于自动登录设置和断开前的状态。
         </p>
         <div v-if="updateInfo.hasUpdate" class="row date quick-dates">
           <Button

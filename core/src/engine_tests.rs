@@ -43,6 +43,29 @@ async fn ui_lifetime_does_not_own_session_and_manual_stop_sticks() {
     c.ask(Command::Quit).await.unwrap();
 }
 #[tokio::test(start_paused = true)]
+async fn upgrade_exit_preserves_login_intent() {
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut m = Machine::new(true, tx).unwrap();
+    m.config.account_hint = "saved".into();
+    m.config.prefs.auto_login = true;
+    m.handle(Command::login()).await.unwrap();
+    m.handle(Command::Quit).await.unwrap();
+    assert!(m.worker.is_none());
+    assert!(m.config.startup());
+
+    m.handle(Command::Disconnect).await.unwrap();
+    m.handle(Command::Quit).await.unwrap();
+    assert!(!m.config.startup());
+
+    m.handle(Command::login()).await.unwrap();
+    m.handle(Command::Simulate(Failure::KickedByOtherDevice))
+        .await
+        .unwrap();
+    m.handle(Command::Quit).await.unwrap();
+    assert!(m.config.paused);
+    assert!(!m.config.startup());
+}
+#[tokio::test(start_paused = true)]
 async fn wake_retries_and_kick() {
     let c = Controller::start(true).unwrap();
     until(&c, "online").await;
@@ -187,6 +210,7 @@ async fn demo_billing_import_and_gateway_usage_work() {
     assert!(c.snapshot().gateway_usage.is_some());
     let imported = c
         .ask(Command::ImportPortalText {
+            confirmed: false,
             session: c.snapshot().billing_session(),
             text: "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
         })
@@ -333,6 +357,7 @@ async fn account_switch_isolates_billing_mac_reminders_and_gateway() {
     m.wanted = true;
     m.state("online", "mock");
     m.handle(Command::ImportPortalText {
+        confirmed: true,
         session: m.view.billing_session(),
         text: "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
     })
@@ -626,6 +651,7 @@ async fn portal_result_must_not_apply_to_later_account() {
     m.state("online", "mock A");
     // A returns a delayed portal response after switching to B.
     let pending = Command::ImportPortalText {
+        confirmed: true,
         session: m.view.billing_session(),
         text: "账户余额：42.50 元\n登记MAC地址：02-00-00-00-00-99".into(),
     };
@@ -689,6 +715,7 @@ async fn reconnect_and_account_change_invalidate_billing_imports() {
     m.state("online", "mock");
     let before = m.view.billing_session();
     let import = |session| Command::ImportPortalText {
+        confirmed: true,
         session,
         text: "账户余额：42.50 元".into(),
     };
@@ -704,4 +731,147 @@ async fn reconnect_and_account_change_invalidate_billing_imports() {
     assert!(m.account_data().billing.synced_balance_cents.is_none());
     m.handle(import(m.view.billing_session())).await.unwrap();
     assert_eq!(m.account_data().billing.synced_balance_cents, Some(4250));
+}
+
+#[tokio::test(start_paused = true)]
+async fn import_reports_skips_and_restores_network_offline() {
+    let mut m = mock_machine();
+    m.wanted = true;
+    m.state("online", "demo");
+    let exported = m.handle(Command::ExportConfig).await.unwrap();
+    let mut incoming: store::ConfigBackup =
+        serde_json::from_str(exported["json"].as_str().unwrap()).unwrap();
+    incoming.preferences.server_ip = "192.0.2.7".into();
+    incoming.preferences.server_port = 62440;
+    incoming.preferences.adapter_id = "absent".into();
+    incoming.preferences.theme = "dark".into();
+    let result = m
+        .handle(Command::ImportConfig(
+            serde_json::to_string(&incoming).unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(m.config.prefs.theme, "dark");
+    assert_eq!(m.config.prefs.server_ip, "");
+    assert_eq!(m.config.prefs.server_port, 61440);
+    assert_eq!(m.config.prefs.adapter_id, "");
+    assert!(result["notes"].to_string().contains("网卡未更改"));
+    assert!(result["notes"].to_string().contains("认证服务器未更改"));
+    m.handle(Command::Disconnect).await.unwrap();
+    let result = m
+        .handle(Command::ImportConfig(
+            serde_json::to_string(&incoming).unwrap(),
+        ))
+        .await
+        .unwrap();
+    assert!(result["notes"].to_string().contains("找不到备份中的网卡"));
+    assert_eq!(m.config.prefs.server_ip, "192.0.2.7");
+    assert_eq!(m.config.prefs.server_port, 62440);
+    incoming.preferences.adapter_id = Adapter::sample().id;
+    m.handle(Command::ImportConfig(
+        serde_json::to_string(&incoming).unwrap(),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(m.config.prefs.adapter_id, Adapter::sample().id);
+}
+#[tokio::test(start_paused = true)]
+async fn saved_login_waits_for_dhcp_then_binds_stable_adapter() {
+    let mut m = mock_machine();
+    m.config = fake_accounts();
+    m.config.prefs.auto_login = true;
+    assert!(m.config.startup());
+    assert!(m.binding.is_none() && !m.wanted && m.config.prefs.retry);
+    m.view.selected.as_mut().unwrap().ip = None;
+    assert!(m.initial_binding(true).is_err());
+    m.binding = m.initial_binding(false).unwrap();
+    assert!(m.binding.is_none());
+    m.wanted = true;
+    m.state("waiting", "DHCP");
+    for _ in 0..3 {
+        m.step().await;
+    }
+    assert_eq!(m.view.status, "connecting");
+    assert_eq!(m.binding, Some(Adapter::sample().id));
+    assert!(m.config.startup());
+    m.handle(Command::Disconnect).await.unwrap();
+    for _ in 0..4 {
+        m.step().await;
+    }
+    assert!(!m.config.startup() && !m.wanted && m.worker.is_none());
+}
+
+#[test]
+fn saved_login_does_not_guess_between_adapters_or_lose_pin() {
+    let mut m = mock_machine();
+    let mut other = Adapter::sample();
+    other.id = "second".into();
+    m.view.adapters.push(other);
+    m.view.selected = platform::select(&m.view.adapters, "");
+    assert!(m.view.selected.is_none());
+    assert_eq!(m.initial_binding(false).unwrap(), None);
+    m.config.prefs.adapter_id = "absent".into();
+    assert_eq!(m.initial_binding(false).unwrap().as_deref(), Some("absent"));
+}
+#[tokio::test(start_paused = true)]
+async fn clear_immediately_resets_quota_but_keeps_runtime() {
+    let mut m = mock_machine();
+    m.config.prefs.quota_gb = 1;
+    m.history.traffic(1_073_741_824, 0).unwrap();
+    m.refresh();
+    assert!(m.view.quota_due);
+    let runtime = (m.view.rx, m.view.tx);
+    m.handle(Command::Clear).await.unwrap();
+    assert_eq!(m.view.month_bytes, 0);
+    assert!(!m.view.quota_due);
+    assert_eq!((m.view.rx, m.view.tx), runtime);
+    assert_eq!(m.history.month_total(), 0);
+}
+#[tokio::test(start_paused = true)]
+async fn portal_checks_owner_and_writes_only_recognized_fields() {
+    let mut m = mock_machine();
+    m.view.demo = false;
+    m.commit(fake_accounts()).unwrap();
+    m.view.session_account_id = m.config.active_account_id.clone();
+    m.wanted = true;
+    m.state("online", "fake");
+    let session = m.view.billing_session();
+    let import = |text: &str, confirmed| Command::ImportPortalText {
+        session: session.clone(),
+        text: text.into(),
+        confirmed,
+    };
+    for wrong in [
+        "用户账号：bravo",
+        "用户名 | bravo",
+        "账号: alpha | 上网帐号: bravo",
+    ] {
+        assert!(m
+            .handle(import(&format!("{wrong}\n账户余额：68.00元"), true))
+            .await
+            .is_err());
+    }
+    for unknown in ["用户账号：a***a", "账号状态：正常", ""] {
+        assert!(m
+            .handle(import(&format!("{unknown}\n余额 68元"), false))
+            .await
+            .is_err());
+    }
+    assert_eq!(m.account_data().billing.synced_balance_cents, None);
+    let reply = m
+        .handle(import(
+            "用户账号：\nALPHA@jlu.edu.cn\n剩余金额 | ￥38.50元",
+            false,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(reply["balanceCents"], 3850);
+    assert!(reply["registeredMac"].is_null());
+    let reply = m
+        .handle(import("账户余额： | 登记 MAC：\n020000000002", true))
+        .await
+        .unwrap();
+    assert_eq!(reply["registeredMac"], "02:00:00:00:00:02");
+    assert!(reply["balanceCents"].is_null());
+    assert_eq!(m.account_data().billing.synced_balance_cents, Some(3850));
 }

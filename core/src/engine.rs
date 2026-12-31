@@ -77,6 +77,16 @@ pub struct BillingSession {
     session_account_id: String,
     temporary_account: bool,
 }
+impl BillingSession {
+    pub fn portal_preview(&self, text: &str) -> Result<(store::ParsedPortalInfo, bool), String> {
+        let matched = store::portal_owner_matches(text, &self.session_account_id)?;
+        let parsed = store::parse_portal_text(text);
+        if parsed.balance_cents.is_none() && parsed.registered_mac.is_none() {
+            return Err("未识别到余额或 MAC 地址，请在营业厅点「信息」后重新同步".into());
+        }
+        Ok((parsed, matched))
+    }
+}
 impl Snapshot {
     pub fn billing_session(&self) -> BillingSession {
         BillingSession {
@@ -129,6 +139,7 @@ pub enum Command {
     ImportPortalText {
         session: BillingSession,
         text: String,
+        confirmed: bool,
     },
     Suspend,
     Resume,
@@ -445,6 +456,17 @@ impl Machine {
             && platform::migrate_startup_path().is_err()
         {
             x.view.storage_warning = true;
+        }
+        // The installer and the Windows Run key can change independently of settings.json.
+        #[cfg(windows)]
+        if !demo {
+            match platform::startup_enabled() {
+                Ok(enabled) => {
+                    x.config.prefs.start_at_login = enabled;
+                    x.view.preferences.start_at_login = enabled;
+                }
+                Err(_) => x.view.storage_warning = true,
+            }
         }
         if demo {
             let end = now();

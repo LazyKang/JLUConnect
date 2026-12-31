@@ -187,27 +187,55 @@ impl Machine {
                 next_prefs.reminder = backup.reminder.trim().to_string();
                 next_prefs.validate()?;
                 let old = self.config.prefs.clone();
+                let mut notes = Vec::new();
                 if self.wanted {
                     // Never disrupt an active session's adapter or auth server during config import.
+                    if next_prefs.adapter_id != old.adapter_id {
+                        notes.push("网卡未更改，请断开后重新导入");
+                    }
+                    if next_prefs.server_ip != old.server_ip
+                        || next_prefs.server_port != old.server_port
+                    {
+                        notes.push("认证服务器未更改，请断开后重新导入");
+                    }
                     next_prefs.adapter_id = old.adapter_id.clone();
                     next_prefs.server_ip = old.server_ip.clone();
                     next_prefs.server_port = old.server_port;
+                } else if !next_prefs.adapter_id.is_empty()
+                    && !self
+                        .view
+                        .adapters
+                        .iter()
+                        .any(|a| a.id == next_prefs.adapter_id)
+                {
+                    next_prefs.adapter_id = old.adapter_id.clone();
+                    notes.push("找不到备份中的网卡，已保留当前选择，请在上方重新选择网卡");
                 }
                 if self.view.demo {
+                    if next_prefs.start_at_login || next_prefs.auto_login || next_prefs.hotkey {
+                        notes.push("演示模式不启用开机启动、自动登录或全局快捷键");
+                    }
                     next_prefs.start_at_login = false;
                     next_prefs.auto_login = false;
                     next_prefs.hotkey = false;
                 } else if next_prefs.auto_login && self.config.account_hint.is_empty() {
                     next_prefs.auto_login = false;
+                    notes.push("尚未保存账号，未启用自动登录");
+                }
+                if !next_prefs.reminder.is_empty() && self.profile_id().is_none() {
+                    notes.push("没有可保存提醒的账号，提醒仅临时生效");
                 }
                 self.apply_preferences(next_prefs)?;
-                return Ok(json!({ "ok": true }));
+                return Ok(json!({ "ok": true, "notes": notes }));
             }
             Command::StartSpeed(target) => self.start_speed(target)?,
             Command::CancelSpeed => self.cancel_speed().await,
             Command::Clear => {
                 self.cancel_speed().await;
                 self.history.clear().map_err(|_| "无法清空历史")?;
+                self.baseline = None;
+                self.view.month_bytes = 0;
+                self.view.quota_due = false;
                 self.view.speed = crate::speed::Progress {
                     stage: "idle",
                     ..Default::default()
@@ -254,14 +282,15 @@ impl Machine {
                 }
                 self.save_account_data(c)?;
             }
-            Command::ImportPortalText { session, text } => {
+            Command::ImportPortalText {
+                session,
+                text,
+                confirmed,
+            } => {
                 self.require_billing_session(&session)?;
-                let parsed = store::parse_portal_text(&text);
-                if parsed.balance_cents.is_none() && parsed.registered_mac.is_none() {
-                    return Err(
-                        "未在粘贴内容中识别到余额或 MAC 地址，请先在营业厅点「信息」后全选复制"
-                            .into(),
-                    );
+                let (parsed, matched) = session.portal_preview(&text)?;
+                if !matched && !confirmed && !self.view.demo {
+                    return Err("无法核对营业厅账号，请确认导入内容".into());
                 }
                 let mut c = self.account_data();
                 if let Some(cents) = parsed.balance_cents {

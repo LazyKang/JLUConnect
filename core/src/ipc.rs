@@ -21,6 +21,9 @@ async fn dispatch(
             show();
             Ok(json!({"ok": true}))
         }
+        // The listener returns after acknowledging quit. The desktop then runs its
+        // normal tray-exit path, which does not record a manual disconnect.
+        b"quit" => Ok(json!({"quitting": true, "demo": c.snapshot().demo})),
         b"status" => Ok(c.snapshot().brief()),
         b"doctor" => c.diagnose(false).await,
         b"login" => match c.ask(Command::login()).await {
@@ -146,7 +149,7 @@ mod imp {
                 let job = async {
                     let len = server.read_u8().await?;
                     if len == 0 || len > 24 {
-                        return Ok::<(), std::io::Error>(());
+                        return Ok::<bool, std::io::Error>(false);
                     }
                     let mut input = vec![0; len as usize];
                     server.read_exact(&mut input).await?;
@@ -157,9 +160,12 @@ mod imp {
                     })
                     .unwrap_or_default();
                     server.write_u32_le(body.len() as u32).await?;
-                    server.write_all(&body).await
+                    server.write_all(&body).await?;
+                    Ok(input == b"quit")
                 };
-                let _ = timeout(Duration::from_secs(12), job).await;
+                if let Ok(Ok(true)) = timeout(Duration::from_secs(12), job).await {
+                    return Ok(());
+                }
             }
             server = next;
         }
@@ -214,7 +220,7 @@ mod imp {
             let job = async {
                 let len = stream.read_u8().await?;
                 if len == 0 || len > 24 {
-                    return Ok::<(), std::io::Error>(());
+                    return Ok::<bool, std::io::Error>(false);
                 }
                 let mut input = vec![0; len as usize];
                 stream.read_exact(&mut input).await?;
@@ -225,9 +231,12 @@ mod imp {
                 })
                 .unwrap_or_default();
                 stream.write_u32_le(body.len() as u32).await?;
-                stream.write_all(&body).await
+                stream.write_all(&body).await?;
+                Ok(input == b"quit")
             };
-            let _ = timeout(Duration::from_secs(12), job).await;
+            if let Ok(Ok(true)) = timeout(Duration::from_secs(12), job).await {
+                return Ok(());
+            }
         }
     }
 }

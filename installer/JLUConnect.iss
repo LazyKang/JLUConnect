@@ -1,7 +1,7 @@
 ; JLU Connect (吉连) Inno Setup 6 Installer Script
 ; Build with: .\scripts\Build-Installer.ps1
 #ifndef AppVersion
-  #define AppVersion "0.10.2"
+  #define AppVersion "0.10.4"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\out"
@@ -45,7 +45,7 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式 (Create a desktop shortcut)"; GroupDescription: "快捷方式:"
-Name: "autostart"; Description: "开机自动静默启动到系统托盘 (Start minimized to tray on sign-in)"; GroupDescription: "启动选项:"; Flags: unchecked
+Name: "autostart"; Description: "开机自动静默启动到系统托盘 (Start minimized to tray on sign-in)"; GroupDescription: "启动选项:"; Flags: unchecked; Check: IsFreshInstall
 
 [Files]
 Source: "{#SourceDir}\jlu-connect.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -59,35 +59,57 @@ Name: "{group}\卸载吉连"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\吉连 (JLU Connect)"; Filename: "{app}\jlu-connect.exe"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JLUConnect.Rust"; ValueData: """{app}\jlu-connect.exe"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "JLUConnect.Rust"; ValueData: """{app}\jlu-connect.exe"" --tray"; Flags: uninsdeletevalue; Tasks: autostart; Check: IsFreshInstall
 
 [Run]
 Filename: "{app}\jlu-connect.exe"; Description: "立即启动吉连 (Launch JLU Connect)"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\jlu-connect.exe"; Flags: nowait skipifnotsilent runasoriginaluser; Check: ShouldRelaunch
 
 [Code]
-procedure StopRunningClient();
+var
+  WasRunning, Preparing, ExistingClient: Boolean;
+
+function IsFreshInstall: Boolean;
+begin
+  { Registry entries are processed after copying the executable. }
+  if Preparing then
+    Result := not ExistingClient
+  else
+    Result := not FileExists(ExpandConstant('{app}\jlu-connect.exe'));
+end;
+
+function ClientCommand(Command: String): Boolean;
 var
   CliPath: String;
   ResultCode: Integer;
 begin
   CliPath := ExpandConstant('{app}\jlu-cli.exe');
-  if FileExists(CliPath) then
-  begin
-    Exec(CliPath, 'logout', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-    Sleep(250);
-  end;
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM jlu-connect.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(500);
+  Result := FileExists(CliPath) and
+    Exec(CliPath, Command, ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ResultCode) and
+    (ResultCode = 0);
+end;
+
+function ShouldRelaunch: Boolean;
+begin
+  Result := WasRunning or (ExpandConstant('{param:JLUUPDATE|0}') = '1');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopRunningClient();
   Result := '';
+  ExistingClient := not IsFreshInstall;
+  Preparing := True;
+  { v0.10.2 launches us with /SILENT only. Its CLI has status but no quit.
+    Leave locked files to Windows Restart Manager in that case. }
+  if ClientCommand('status') then
+  begin
+    WasRunning := True;
+    ClientCommand('quit');
+  end;
 end;
 
-function InitializeUninstall(): Boolean;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  StopRunningClient();
-  Result := True;
+  if CurUninstallStep = usUninstall then
+    ClientCommand('quit');
 end;
