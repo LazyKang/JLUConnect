@@ -2,7 +2,7 @@
 
 吉林大学有线校园网（Dr.COM UDP `61440`）原生轻量客户端，基于 **Rust + Tauri 2 + Vue 3 + TypeScript** 构建。桌面端单进程独立维持认证与心跳保活，关闭窗口后静默驻留系统托盘（空闲私有内存约 `8–11 MB`），命令行工具 `jlu-cli` 通过本机进程间通道控制同一会话。
 
-> 当前版本 **`v0.10.2`** · 桌面版面向 **Windows 11 x64**，另有 Windows ARM64、Linux x64 和 macOS ARM64 的核心库与命令行构建配置。
+> 当前版本 **`v0.10.2`** · 正式发布面向 **Windows 11 x64**（提供 Inno Setup 安装版与便携版，支持覆盖升级与软件内一键检查更新）。
 
 ---
 
@@ -21,16 +21,10 @@
 
 ---
 
-## 平台支持状态
+## 平台支持
 
-| 平台 | 支持范围 | CI 验证 |
-| --- | --- | --- |
-| **Windows 11 x64** | 完整桌面客户端 + CLI + Inno Setup 安装包 + 系统凭据管理器 | 自动构建、离线 UI/安装回退测试、72 项核心测试 |
-| **Windows ARM64** | `jlu-core` 核心库与 `jlu-cli` 交叉编译 | `aarch64-pc-windows-msvc` 自动编译检查 |
-| **Linux x64** | `jlu-core` 核心测试与 `jlu-cli` 发布编译（Unix Socket IPC） | `ubuntu-latest` 自动测试与构建 |
-| **macOS ARM64** | `jlu-core` 核心测试与 `jlu-cli` 发布编译（Unix Socket IPC） | `macos-latest` 自动测试与构建 |
-
-> Windows ARM64、Linux 与 macOS 的工作流只覆盖核心库与命令行。完整桌面端和安装包的构建目标为 Windows x64。
+- **Windows 11 x64（正式支持）**：完整桌面客户端 + `jlu-cli` + Inno Setup 一键覆盖安装包 + 便携版 + Windows 凭据管理器 + GitHub Actions 自动构建与 72 项核心测试。
+- **其他平台（暂未发布）**：代码中保留了平台适配层，待后续版本实机验证后再行发布。
 
 ---
 

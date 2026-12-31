@@ -1,4 +1,4 @@
-name: Multi-Platform CI & Windows Installer
+name: Windows x64 Build & Installer
 
 on:
   push:
@@ -48,58 +48,3 @@ jobs:
             out/WebView2Loader.dll
             out/installer/JLUConnect-Setup-*.exe
             out/installer/JLUConnect-Setup-*.sha256
-
-  windows-arm64:
-    runs-on: windows-2025
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Install Rust Windows ARM64 cross target
-        run: |
-          rustup default stable-x86_64-pc-windows-msvc
-          rustup target add aarch64-pc-windows-msvc
-      - name: Check core and CLI for Windows ARM64
-        run: cargo check -p jlu-core -p jlu-cli --target aarch64-pc-windows-msvc --locked
-
-  linux-x64:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Install Linux Secret Service build dependencies
-        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev libssl-dev pkg-config
-      - name: Test core and build CLI on Linux x64
-        run: |
-          cargo test -p jlu-core --locked
-          cargo build -p jlu-cli --release --locked
-      - name: Upload Linux CLI artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: JLUConnect-CLI-Linux-x64
-          retention-days: 14
-          path: target/release/jlu-cli
-
-  macos-arm64:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-      - name: Test core and build CLI on macOS ARM64
-        run: |
-          cargo test -p jlu-core --locked
-          cargo build -p jlu-cli --release --locked
-      - name: Upload macOS CLI artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: JLUConnect-CLI-macOS-arm64
-          retention-days: 14
-          path: target/release/jlu-cli
