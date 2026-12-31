@@ -46,7 +46,6 @@ jobs:
             out/jlu-connect.exe
             out/jlu-cli.exe
             out/WebView2Loader.dll
-            out/使用说明.txt
             out/installer/JLUConnect-Setup-*.exe
             out/installer/JLUConnect-Setup-*.sha256
 

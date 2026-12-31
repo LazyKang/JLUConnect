@@ -22,6 +22,9 @@ AppPublisher=JLU Connect Contributors
 AppPublisherURL=https://github.com/LazyKang/JLUConnect
 DefaultDirName={localappdata}\Programs\JLUConnect
 DefaultGroupName=吉连 (JLU Connect)
+UsePreviousAppDir=yes
+UsePreviousTasks=yes
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
@@ -48,7 +51,6 @@ Name: "autostart"; Description: "开机自动静默启动到系统托盘 (Start 
 Source: "{#SourceDir}\jlu-connect.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\jlu-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "{#SourceDir}\使用说明.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\吉连 (JLU Connect)"; Filename: "{app}\jlu-connect.exe"
@@ -61,3 +63,31 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\jlu-connect.exe"; Description: "立即启动吉连 (Launch JLU Connect)"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure StopRunningClient();
+var
+  CliPath: String;
+  ResultCode: Integer;
+begin
+  CliPath := ExpandConstant('{app}\jlu-cli.exe');
+  if FileExists(CliPath) then
+  begin
+    Exec(CliPath, 'logout', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Sleep(250);
+  end;
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM jlu-connect.exe /T /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(500);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopRunningClient();
+  Result := '';
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  StopRunningClient();
+  Result := True;
+end;
