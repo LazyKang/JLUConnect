@@ -397,11 +397,10 @@ impl Vault {
 
 pub fn copy_text(text: &str) -> bool {
     #[cfg(target_os = "macos")]
-    let bin = ("pbcopy", &[][..]);
+    let bin = "pbcopy";
     #[cfg(not(target_os = "macos"))]
-    let bin = ("wl-copy", &[][..]);
-    let Ok(mut child) = Command::new(bin.0)
-        .args(bin.1)
+    let bin = "wl-copy";
+    let Ok(mut child) = Command::new(bin)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -481,7 +480,7 @@ pub fn startup(enable: bool) -> Result<(), String> {
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>Label</key><string>cn.jluconnect.desktop</string><key>ProgramArguments</key><array><string>{}</string><string>--tray</string></array><key>RunAtLoad</key><true/></dict></plist>\n",
             exe.display()
         );
-        fs::write(plist, body).map_err(|_| "无法写入 macOS 启动项")
+        fs::write(plist, body).map_err(|_| "无法写入 macOS 启动项".to_string())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -498,7 +497,7 @@ pub fn startup(enable: bool) -> Result<(), String> {
             "[Desktop Entry]\nType=Application\nName=JLU Connect\nExec=\"{}\" --tray\nX-GNOME-Autostart-enabled=true\n",
             exe.display()
         );
-        fs::write(file, body).map_err(|_| "无法写入 Linux 自启动配置")
+        fs::write(file, body).map_err(|_| "无法写入 Linux 自启动配置".to_string())
     }
 }
 
