@@ -28,6 +28,7 @@ const {
   cancelSwitch,
   connect,
   portal,
+  wifiPortal,
   demo,
   selectAccount,
   saveServer,
@@ -80,6 +81,13 @@ const {
 
       <div v-if="state.legacyBusy" class="banner">
         <Info />请先从旧版托盘退出吉连以释放端口，或体验离线演示。
+      </div>
+      <div v-else-if="state.wireless?.kind === 'jlu_wifi' && status !== 'online'" class="banner">
+        <Info /><span>已连接校园无线 {{ state.wireless.ssid }}，可直接网页认证</span>
+        <button @click="wifiPortal">网页认证</button>
+      </div>
+      <div v-else-if="state.wireless?.kind === 'hotspot' && status !== 'online'" class="banner">
+        <Info /><span>当前正使用无线/热点联网，有线认证已静默待机</span>
       </div>
       <div v-else-if="status !== 'offline' && state.message" class="banner">
         <AlertCircle /><span>{{ state.message }}</span>

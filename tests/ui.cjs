@@ -120,6 +120,13 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
                 rx: 2e9 + i * 20000000,
                 tx: 6e8,
               })),
+              days30: Array.from({ length: 30 }, (_, i) => ({
+                date: '2026-12-' + String((i % 28) + 1).padStart(2, '0'),
+                rx: 1e9 + i * 50000000,
+                tx: 3e8,
+                onlineSecs: i % 4 === 0 ? 0 : 7200,
+                drops: i === 25 ? 1 : 0,
+              })),
               quality: Array.from({ length: 24 }, (_, i) => ({
                 received: 100,
                 missed: i === 8 ? 1 : 0,
@@ -129,9 +136,25 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
               })),
               events: [],
             }
+          if (cmd === 'action' && payload.op === 'export_csv')
+            return { csv: '日期,下载(MB)\r\n2026-12-31,100.00', path: '' }
+          if (cmd === 'action' && payload.op === 'export_config')
+            return { json: '{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}', path: '' }
+          if (cmd === 'action' && payload.op === 'portal_sync') {
+            Object.assign(state.billing, { source: 'portal', stale: false, syncedAt: now, estimatedBalanceCents: 6000, syncedBalanceCents: 6000 })
+            return { balanceCents: 6000, registeredMac: '02:00:00:00:00:01' }
+          }
+          if (cmd === 'repair') {
+            window.__repaired = payload.op
+            return { message: '已执行修复：' + payload.op }
+          }
+          if (cmd === 'import_config') {
+            window.__importedConfig = payload.text
+            return { ok: true }
+          }
           if (cmd === 'action' && payload.op === 'connectivity') return health
           if (cmd === 'action' && payload.op === 'doctor')
-            return { connectivity: health, checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
+            return { connectivity: health, proxyDead: true, proxyEnabled: true, checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
           if (cmd === 'action' && payload.op.startsWith('speed_start')) {
             const target =
               payload.op === 'speed_start_cloudflare'
@@ -238,6 +261,10 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await page.locator('.network-strip').click()
     await page.getByText('检查正常').waitFor()
     await nav('流量')
+    await page.getByText('近 30 日质量日历').waitFor()
+    await button('30 日').click()
+    await button('7 日').click()
+    await button('CSV').click()
     await capture('history')
     await nav('测速')
     await capture('speed')
@@ -259,6 +286,10 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await button('教育网').click()
     await nav('诊断')
     await page.getByText('检查正常').waitFor({ timeout: 3000 })
+    await button('关闭失效代理').click()
+    assert.equal(await page.evaluate(() => window.__repaired), 'disable_proxy')
+    await button('刷新 DNS').click()
+    assert.equal(await page.evaluate(() => window.__repaired), 'flush_dns')
     await nav('账户')
     await page.getByText('营业厅估算').waitFor()
     await page.getByText('网关记录已过期', { exact: false }).waitFor()
@@ -275,6 +306,11 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await button('校准').waitFor()
     assert.equal((await page.evaluate(() => window.__calibration)).balanceYuan, null)
     await nav('设置')
+    await button('导出配置').click()
+    await button('导入配置').click()
+    await page.getByPlaceholder('粘贴吉连导出的配置 JSON 内容').fill('{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}')
+    await button('确认导入').click()
+    assert.ok((await page.evaluate(() => window.__importedConfig)).includes('0.9.0'))
     await page.getByText('深色').click()
     await page.getByRole('switch', { name: '紧凑首页' }).click()
     await page.waitForSelector('#desktop.dark.compact', { timeout: 3000 })

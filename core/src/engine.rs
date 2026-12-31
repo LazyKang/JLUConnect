@@ -52,6 +52,7 @@ pub struct Snapshot {
     pub preferences: Preferences,
     pub adapters: Vec<Adapter>,
     pub selected: Option<Adapter>,
+    pub wireless: platform::WirelessScene,
     pub connected_at: Option<i64>,
     pub retry_at: Option<i64>,
     pub attempts: usize,
@@ -95,6 +96,9 @@ pub enum Command {
     Save(Preferences),
     Forget,
     History,
+    ExportCsv,
+    ExportConfig,
+    ImportConfig(String),
     StartSpeed(crate::speed::Target),
     CancelSpeed,
     Clear,
@@ -128,6 +132,7 @@ enum Signal {
     Online,
     Beat(Option<f64>),
     Gateway(GatewayUsage),
+    Wireless(platform::WirelessScene),
     SpeedUpdate(u64, &'static str, crate::speed::Live),
     SpeedDone(u64, Result<crate::speed::Measurement, &'static str>),
     End(Failure),
@@ -160,6 +165,28 @@ impl Controller {
         )
         .await
         .map_err(|_| "网络诊断超时，请重试")?
+    }
+    pub async fn repair(&self, op: String) -> Answer {
+        let view = self.snapshot();
+        if view.demo {
+            let msg = match op.as_str() {
+                "flush_dns" => "演示模式：已模拟刷新 DNS 缓存",
+                "renew_dhcp" => "演示模式：已模拟续约 DHCP 地址",
+                "disable_proxy" => "演示模式：已模拟关闭失效系统代理",
+                "open_network_settings" => "演示模式：已模拟打开网络设置",
+                _ => return Err("不支持的修复项".into()),
+            };
+            return Ok(json!({ "message": msg }));
+        }
+        let adapter_name = view.selected.as_ref().map(|a| a.name.clone());
+        let res = time::timeout(
+            Duration::from_secs(15),
+            tokio::task::spawn_blocking(move || platform::repair(&op, adapter_name.as_deref())),
+        )
+        .await
+        .map_err(|_| "修复操作超时，请稍后重试")?
+        .map_err(|_| "修复任务中断")??;
+        Ok(json!({ "message": res }))
     }
     pub async fn refresh_gateway(&self) -> Answer {
         let view = self.snapshot();
@@ -329,6 +356,7 @@ impl Machine {
             preferences: config.prefs.clone(),
             adapters: vec![],
             selected: None,
+            wireless: platform::WirelessScene::none(),
             connected_at: None,
             retry_at: None,
             attempts: 0,

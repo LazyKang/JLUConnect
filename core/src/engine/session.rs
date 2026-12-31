@@ -252,6 +252,9 @@ impl Machine {
                 self.view.gateway_usage = Some(usage);
                 self.update_billing();
             }
+            Signal::Wireless(scene) => {
+                self.view.wireless = scene;
+            }
             Signal::SpeedUpdate(id, stage, live) => {
                 if self.speed_id == id && self.speed_task.is_some() {
                     self.view.speed.stage = stage;
@@ -304,6 +307,15 @@ impl Machine {
         }
         if self.step_count % 600 == 0 && self.view.status == "online" {
             self.spawn_gateway_fetch();
+        }
+        if !self.view.demo && (self.step_count == 1 || self.step_count % 10 == 0) {
+            let wired_up = self.view.selected.as_ref().is_some_and(|a| a.up);
+            let gen = self.generation;
+            let sender = self.signals.clone();
+            tokio::task::spawn_blocking(move || {
+                let scene = platform::detect_wireless_scene(wired_up);
+                let _ = sender.send((gen, Signal::Wireless(scene)));
+            });
         }
         if self.step_count % 30 == 0 {
             match self.history.flush() {

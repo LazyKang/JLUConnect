@@ -1,4 +1,4 @@
-# 吉连 · JLU Connect 0.8.0
+# 吉连 · JLU Connect 0.9.0
 
 吉林大学 Windows 11 x64 有线校园网客户端。Rust 工作区和构建入口位于本目录。桌面端独立维持认证会话，命令行通过本机命名管道操作同一个会话。
 
@@ -21,6 +21,17 @@
 - 便携模式由程序同级的 `portable.flag` 启用。设置和历史位于 `data`。迁移便携目录前请退出托盘，备份并一同迁移该标记与数据。凭据仍属于当前 Windows 用户，移动目录后可能需要重新输入。
 - 旧版只保存一个账号时，原计费资料和提醒会迁入该账号。存在多个账号或归属不明时，旧资料保留在设置的 `unassigned` 项里，不会套用给任一账号。请在对应账号连接后重新从营业厅导入或校准。
 - [原 C# 工程](legacy/csharp/README.md) 已完整移至 `legacy/csharp/`，保留原解决方案、构建脚本、说明和测试。Rust 主程序不依赖它，两个版本不能同时认证。
+
+## 0.9.0 新增与改进
+
+| 模块 | 当前行为 |
+| --- | --- |
+| 诊断一键修复 | 诊断页自动探测本机系统代理端口存活状态（区分正常代理与失效死代理），提供显式触发的「刷新 DNS」「续约 DHCP」「关闭失效代理」「网络设置」一键修复 |
+| 营业厅内嵌手登同步 | 账户页新增独立内置 WebView 窗口打开 `https://ip.jlu.edu.cn/pay/`，由用户手动输入校园卡密码与验证码登录（不保存密码、不绕验证码），进入信息页后自动识别余额与登记 MAC 并关闭窗口 |
+| 统计与配置备份 | 流量图支持「日 / 7 日 / 30 日」切换，新增近 30 日网络质量日历、30 日流量 CSV 导出，以及不含账号密码的偏好配置 JSON 备份与恢复 |
+| 无线场景自动协同 | 低频识别 `JLU.WIFI` / `JLU.PC` 与个人无线/热点场景：连校园无线时引导网页认证，连个人热点时静默待机 |
+| 安装包与代码签名 | 新增 Inno Setup 6 安装包脚本（`installer/JLUConnect.iss`）、`scripts/Build-Installer.ps1` 与 Authenticode 代码签名脚本 `scripts/Sign-Binaries.ps1` |
+| 跨平台架构与 CI 矩阵 | 解耦 `core/src/platform/{windows,unix}.rs`、`core/src/ipc.rs`（命名管道 / Unix Socket）与 `src-tauri/src/native.rs`，CI 矩阵覆盖 Windows x64（含安装包）、Windows ARM64、Linux x64 与 macOS ARM64 |
 
 ## 0.8.0 新增与改进
 
@@ -75,9 +86,10 @@ Windows x64 环境需要 PowerShell 5.1 或 7、Node.js 22.12 以上兼容版本
 | [frontend](frontend/src) | Vue 3、TypeScript、Tailwind CSS、Reka UI、Lucide 和 ECharts |
 | [cli](cli/src/main.rs) | 当前 Windows 用户、同目录可执行文件之间的本机命令行控制 |
 | [tests](tests) | 离线界面和部署测试。Rust 单元测试在 `core/src`，可单独执行 `cargo test -p jlu-core --locked` |
-| [scripts](scripts) | 经过校验的文件替换和失败回退 |
+| [scripts](scripts) | 经过校验的文件替换和失败回退，以及 Inno Setup 安装包与代码签名脚本 |
+| [installer](installer/JLUConnect.iss) | Windows Inno Setup 6 安装包脚本 |
 | [Install-Next.ps1](Install-Next.ps1) | 校验 `out\next\release.json` 的 SHA-256 哈希并安全切换到新版 |
-| [windows.yml](.github/workflows/windows.yml) | GitHub Actions Windows x64 自动构建与离线模拟测试 |
+| [windows.yml](.github/workflows/windows.yml) | GitHub Actions 多平台 CI（Windows x64/ARM64、Linux x64、macOS ARM64）与安装包构建 |
 | [使用说明](使用说明.txt) | 随程序一起发布的简明说明 |
 
 ## 使用边界

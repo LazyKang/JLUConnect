@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { ref } from 'vue'
 import type { Client } from '../useClient'
 import { version as appVersion } from '../../package.json'
-import { Check, EthernetPort, FolderOpen } from 'lucide-vue-next'
+import { Check, EthernetPort, FolderOpen, Download, Upload } from 'lucide-vue-next'
 import Toggle from '../components/Toggle.vue'
 import Button from '../components/Button.vue'
 
@@ -16,12 +17,22 @@ const {
   toggles,
   save,
   openLogs,
+  exportConfig,
+  importConfig,
   saveServer,
   resetServer,
   busy,
   serverIp,
   serverPort,
 } = props.client
+const showImport = ref(false)
+const importText = ref('')
+async function submitImport() {
+  if (await importConfig(importText.value)) {
+    importText.value = ''
+    showImport.value = false
+  }
+}
 </script>
 
 <template>
@@ -143,6 +154,34 @@ const {
           @click="resetServer"
           >恢复默认</Button
         >
+      </div>
+    </article>
+
+    <article class="card pad">
+      <h3>配置备份与恢复</h3>
+      <p class="caption explain">仅包含界面、连接偏好与提醒日期，绝不包含账号与密码。</p>
+      <div class="row date quick-dates">
+        <Button size="sm" :disabled="busy" @click="exportConfig"><Download :size="13" />导出配置</Button>
+        <Button size="sm" variant="ghost" :disabled="busy" @click="showImport = !showImport"
+          ><Upload :size="13" />{{ showImport ? '收起导入' : '导入配置' }}</Button
+        >
+      </div>
+      <div v-if="showImport" class="calibrate-box">
+        <textarea
+          v-model="importText"
+          class="portal-paste"
+          rows="4"
+          placeholder="粘贴吉连导出的配置 JSON 内容"
+        />
+        <div class="row date">
+          <Button
+            size="sm"
+            variant="primary"
+            :disabled="busy || !importText.trim()"
+            @click="submitImport"
+            >确认导入</Button
+          >
+        </div>
       </div>
     </article>
 

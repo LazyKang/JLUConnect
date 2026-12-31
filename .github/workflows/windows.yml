@@ -1,4 +1,4 @@
-name: Windows x64
+name: Multi-Platform CI & Windows Installer
 
 on:
   push:
@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  windows:
+  windows-x64:
     runs-on: windows-2025
     timeout-minutes: 45
     defaults:
@@ -26,11 +26,17 @@ jobs:
           cache-dependency-path: |
             frontend/package-lock.json
             tests/package-lock.json
-      - name: Select stable Rust for Windows
+      - name: Select stable Rust for Windows x64
         run: rustup default stable-x86_64-pc-windows-msvc
       - name: Build and run simulated desktop, CLI and network tests
         run: .\Build-Rust.ps1
-      - name: Save tested binaries
+      - name: Optional Authenticode signing and Inno Setup installer
+        env:
+          JLU_SIGN_PFX: ${{ secrets.JLU_SIGN_PFX_PATH }}
+          JLU_SIGN_PASSWORD: ${{ secrets.JLU_SIGN_PASSWORD }}
+          JLU_SIGN_THUMBPRINT: ${{ secrets.JLU_SIGN_THUMBPRINT }}
+        run: .\scripts\Build-Installer.ps1 -Sign
+      - name: Upload Windows x64 portable binaries and installer
         uses: actions/upload-artifact@v6
         with:
           name: JLUConnect-Windows-x64
@@ -41,3 +47,58 @@ jobs:
             out/jlu-cli.exe
             out/WebView2Loader.dll
             out/使用说明.txt
+            out/installer/JLUConnect-Setup-*.exe
+            out/installer/JLUConnect-Setup-*.sha256
+
+  windows-arm64:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install Rust Windows ARM64 cross target
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          rustup target add aarch64-pc-windows-msvc
+      - name: Check core and CLI for Windows ARM64
+        run: cargo check -p jlu-core -p jlu-cli --target aarch64-pc-windows-msvc --locked
+
+  linux-x64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test core and build CLI on Linux x64
+        run: |
+          cargo test -p jlu-core --locked
+          cargo build -p jlu-cli --release --locked
+      - name: Upload Linux CLI artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: JLUConnect-CLI-Linux-x64
+          retention-days: 14
+          path: target/release/jlu-cli
+
+  macos-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test core and build CLI on macOS ARM64
+        run: |
+          cargo test -p jlu-core --locked
+          cargo build -p jlu-cli --release --locked
+      - name: Upload macOS CLI artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: JLUConnect-CLI-macOS-arm64
+          retention-days: 14
+          path: target/release/jlu-cli

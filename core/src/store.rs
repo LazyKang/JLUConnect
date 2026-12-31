@@ -623,10 +623,29 @@ pub struct Day {
     pub rx: u64,
     pub tx: u64,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaySummary {
+    pub date: String,
+    pub rx: u64,
+    pub tx: u64,
+    pub online_secs: u64,
+    pub drops: u64,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigBackup {
+    pub version: String,
+    pub exported_at: i64,
+    pub preferences: Preferences,
+    #[serde(default)]
+    pub reminder: String,
+}
 #[derive(Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub days: Vec<Day>,
+    pub days30: Vec<DaySummary>,
     pub quality: Vec<Quality>,
     pub events: Vec<Event>,
     pub month_rx: u64,
@@ -814,18 +833,38 @@ impl History {
         let today_str = today.to_string();
         let week_start = (today - Days::new(6)).to_string();
         let month_start = format!("{}-01", &today_str[..7]);
-        for i in (0..7).rev() {
+        for i in (0..30).rev() {
             let date = (today - Days::new(i)).to_string();
             let (mut rx, mut tx): (u64, u64) = self.db.query_row(
                 "SELECT COALESCE(SUM(rx),0),COALESCE(SUM(tx),0) FROM traffic WHERE day=?",
                 [&date],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
+            let (mut online_secs, mut drops): (u64, u64) = self.db.query_row(
+                "SELECT COALESCE(SUM(online_secs),0),COALESCE(SUM(drops),0) FROM daily_stats WHERE day=?",
+                [&date],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
             if self.day == date {
-                rx += self.rx;
-                tx += self.tx
+                rx = rx.saturating_add(self.rx);
+                tx = tx.saturating_add(self.tx);
+                online_secs = online_secs.saturating_add(self.pending_online_secs);
+                drops = drops.saturating_add(self.pending_drops);
             }
-            out.days.push(Day { date, rx, tx });
+            if i < 7 {
+                out.days.push(Day {
+                    date: date.clone(),
+                    rx,
+                    tx,
+                });
+            }
+            out.days30.push(DaySummary {
+                date,
+                rx,
+                tx,
+                online_secs,
+                drops,
+            });
         }
         out.month_rx = self.month_rx;
         out.month_tx = self.month_tx;
@@ -890,6 +929,22 @@ impl History {
             })?
             .collect::<Result<_, _>>()?;
         Ok(out)
+    }
+    pub fn export_csv(&self) -> rusqlite::Result<String> {
+        let rep = self.report()?;
+        let mut lines = Vec::with_capacity(rep.days30.len() + 4);
+        lines.push("\u{feff}日期,下载(MB),上传(MB),合计(MB),在线时长(分钟),掉线次数".to_string());
+        for d in &rep.days30 {
+            let rx_mb = d.rx as f64 / 1_048_576.0;
+            let tx_mb = d.tx as f64 / 1_048_576.0;
+            let sum_mb = (d.rx + d.tx) as f64 / 1_048_576.0;
+            let mins = d.online_secs as f64 / 60.0;
+            lines.push(format!(
+                "{},{:.2},{:.2},{:.2},{:.1},{}",
+                d.date, rx_mb, tx_mb, sum_mb, mins, d.drops
+            ));
+        }
+        Ok(lines.join("\r\n"))
     }
     pub fn save_speed(&mut self, result: &crate::speed::Measurement) -> rusqlite::Result<()> {
         let tx = self.db.transaction()?;

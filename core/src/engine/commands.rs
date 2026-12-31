@@ -125,6 +125,90 @@ impl Machine {
                     .map(|r| json!(r))
                     .map_err(|_| "读取历史失败".into())
             }
+            Command::ExportCsv => {
+                let csv = self
+                    .history
+                    .export_csv()
+                    .map_err(|_| "导出流量 CSV 失败")?;
+                let mut saved_path = String::new();
+                if let Some(dir) = &self.dir {
+                    let exports = dir.join("exports");
+                    if std::fs::create_dir_all(&exports).is_ok() {
+                        let name = format!(
+                            "jlu-history-{}.csv",
+                            Local::now().format("%Y%m%d-%H%M%S")
+                        );
+                        let file = exports.join(name);
+                        if std::fs::write(&file, csv.as_bytes()).is_ok() {
+                            saved_path = file.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+                return Ok(json!({ "csv": csv, "path": saved_path }));
+            }
+            Command::ExportConfig => {
+                let mut prefs = self.config.prefs.clone();
+                prefs.reminder.clear();
+                let backup = store::ConfigBackup {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    exported_at: now(),
+                    preferences: prefs,
+                    reminder: self.account_data().reminder,
+                };
+                let text = serde_json::to_string_pretty(&backup)
+                    .map_err(|_| "生成配置备份失败")?;
+                let mut saved_path = String::new();
+                if let Some(dir) = &self.dir {
+                    let exports = dir.join("exports");
+                    if std::fs::create_dir_all(&exports).is_ok() {
+                        let name = format!(
+                            "jlu-config-{}.json",
+                            Local::now().format("%Y%m%d-%H%M%S")
+                        );
+                        let file = exports.join(name);
+                        if std::fs::write(&file, text.as_bytes()).is_ok() {
+                            saved_path = file.to_string_lossy().into_owned();
+                        }
+                    }
+                }
+                return Ok(json!({ "json": text, "path": saved_path }));
+            }
+            Command::ImportConfig(raw) => {
+                let backup: store::ConfigBackup = serde_json::from_str(raw.trim())
+                    .map_err(|_| "配置备份格式无效，请粘贴吉连导出的 JSON 配置")?;
+                let mut next_prefs = backup.preferences;
+                next_prefs.reminder = backup.reminder.trim().to_string();
+                next_prefs.validate()?;
+                let old = self.config.prefs.clone();
+                if self.wanted {
+                    // Never disrupt an active session's adapter or auth server during config import.
+                    next_prefs.adapter_id = old.adapter_id.clone();
+                    next_prefs.server_ip = old.server_ip.clone();
+                    next_prefs.server_port = old.server_port;
+                }
+                if self.view.demo {
+                    next_prefs.start_at_login = false;
+                    next_prefs.auto_login = false;
+                    next_prefs.hotkey = false;
+                } else if next_prefs.auto_login && self.config.account_hint.is_empty() {
+                    next_prefs.auto_login = false;
+                }
+                let mut c = self.config.clone();
+                let reminder = std::mem::take(&mut next_prefs.reminder);
+                c.prefs = next_prefs.clone();
+                if let Some(id) = self.profile_id() {
+                    c.account_data.entry(id.to_string()).or_default().reminder = reminder.clone();
+                }
+                if old.start_at_login != next_prefs.start_at_login && !self.view.demo {
+                    platform::startup(next_prefs.start_at_login)?;
+                }
+                self.commit(c)?;
+                if self.profile_id().is_none() {
+                    self.temporary_data.reminder = reminder;
+                }
+                self.refresh();
+                return Ok(json!({ "ok": true }));
+            }
             Command::StartSpeed(target) => self.start_speed(target)?,
             Command::CancelSpeed => self.cancel_speed(),
             Command::Clear => {

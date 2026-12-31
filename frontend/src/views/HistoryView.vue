@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { Client } from '../useClient'
-import { computed, defineAsyncComponent } from 'vue'
-import { RefreshCw, Trash2 } from 'lucide-vue-next'
-import { amount, duration, formatTime } from '../api'
+import { computed, defineAsyncComponent, ref } from 'vue'
+import { RefreshCw, Trash2, Download } from 'lucide-vue-next'
+import { amount, duration, formatTime, type DaySummary } from '../api'
 import Button from '../components/Button.vue'
 
 const props = defineProps<{ client: Client }>()
@@ -14,19 +14,30 @@ const {
   quotaPercent,
   dark,
   refreshHistory,
+  exportCsv,
   prompt,
 } = props.client
 
 const Plot = defineAsyncComponent(() => import('../components/Plot.vue'))
+const range = ref<'today' | 'week' | 'month'>('week')
 const daily = computed(() => history.value?.days ?? [])
+const days30 = computed<DaySummary[]>(() => {
+  if (history.value?.days30?.length) return history.value.days30
+  return daily.value.map((d) => ({ ...d, onlineSecs: 0, drops: 0 }))
+})
+const chartDays = computed(() => {
+  if (range.value === 'today') return days30.value.slice(-1)
+  if (range.value === 'month') return days30.value
+  return daily.value
+})
 const dailyPeak = computed(() =>
-  Math.max(0, ...daily.value.map((d) => Math.max(d.rx, d.tx))),
+  Math.max(0, ...chartDays.value.map((d) => Math.max(d.rx, d.tx))),
 )
 const dailyUnit = computed(() => (dailyPeak.value >= 1073741824 ? 'GB' : 'MB'))
 const dailyDiv = computed(() => (dailyUnit.value === 'GB' ? 1073741824 : 1048576))
 const dailySeries = computed(() => {
   const div = dailyDiv.value
-  return [daily.value.map((d) => d.rx / div), daily.value.map((d) => d.tx / div)]
+  return [chartDays.value.map((d) => d.rx / div), chartDays.value.map((d) => d.tx / div)]
 })
 const slots = computed(() => history.value?.quality ?? [])
 const q = computed(() => {
@@ -70,6 +81,11 @@ const names: Record<string, string> = {
   retry: '自动重试',
   suspend: '休眠',
 }
+function calTone(d: DaySummary) {
+  if (d.drops > 0) return 'warn'
+  if (d.onlineSecs > 0 || d.rx + d.tx > 0) return 'ok'
+  return 'idle'
+}
 </script>
 
 <template>
@@ -77,6 +93,7 @@ const names: Record<string, string> = {
     <div class="page-head">
       <h1>流量与历史</h1>
       <div class="actions">
+        <Button size="sm" variant="ghost" @click="exportCsv"><Download :size="13" />CSV</Button>
         <Button size="sm" variant="ghost" @click="prompt('clear')"
           ><Trash2 :size="13" />清空</Button
         >
@@ -96,9 +113,7 @@ const names: Record<string, string> = {
       <article class="card sum">
         <div class="caption">近 7 日</div>
         <strong>{{ amount(daily.reduce((v, d) => v + d.rx + d.tx, 0)) }}</strong>
-        <div class="sub">
-          掉线 {{ history?.weekDrops ?? 0 }} 次
-        </div>
+        <div class="sub">掉线 {{ history?.weekDrops ?? 0 }} 次</div>
       </article>
       <article class="card sum">
         <div class="caption">本月累计</div>
@@ -149,14 +164,7 @@ const names: Record<string, string> = {
                   40 +
                 'px',
           }"
-          :title="
-            24 -
-            i +
-            ' 小时前 · 成功 ' +
-            s.received +
-            ' · 超时 ' +
-            s.missed
-          "
+          :title="24 - i + ' 小时前 · 成功 ' + s.received + ' · 超时 ' + s.missed"
         ></span>
       </div>
       <div class="row spread sub">
@@ -165,12 +173,20 @@ const names: Record<string, string> = {
     </article>
     <article class="card pad">
       <div class="row card-title">
-        <h3>近 7 日流量</h3>
+        <h3>流量统计</h3>
+        <div class="range-tabs ml-auto" role="group" aria-label="统计范围">
+          <button type="button" :class="{ active: range === 'today' }" @click="range = 'today'">日</button>
+          <button type="button" :class="{ active: range === 'week' }" @click="range = 'week'">7 日</button>
+          <button type="button" :class="{ active: range === 'month' }" @click="range = 'month'">30 日</button>
+        </div>
+      </div>
+      <div class="row spread" style="margin-bottom: 6px">
+        <span class="caption">{{ range === 'today' ? '今日上下行' : range === 'week' ? '近 7 日统计' : '近 30 日统计' }}</span>
         <div class="legend"><i />下载<i />上传</div>
       </div>
       <Plot
-        v-if="daily.length"
-        :x="daily.map((d) => d.date.slice(5))"
+        v-if="chartDays.length"
+        :x="chartDays.map((d) => d.date.slice(5))"
         :series="dailySeries"
         :labels="['下载', '上传']"
         :unit="dailyUnit"
@@ -178,6 +194,21 @@ const names: Record<string, string> = {
         :dark="dark"
         :accent="prefs.accent"
       />
+    </article>
+    <article v-if="days30.length" class="card pad">
+      <div class="row card-title">
+        <h3>近 30 日质量日历</h3>
+        <span class="caption ml-auto">绿稳 · 橙有掉线</span>
+      </div>
+      <div class="cal-grid">
+        <span
+          v-for="d in days30"
+          :key="d.date"
+          class="cal-cell"
+          :class="calTone(d)"
+          :title="`${d.date} · 流量 ${amount(d.rx + d.tx)} · 在线 ${duration(d.onlineSecs)} · 掉线 ${d.drops} 次`"
+        >{{ d.date.slice(8) }}</span>
+      </div>
     </article>
     <article class="card pad">
       <h3>连接事件</h3>
@@ -193,3 +224,55 @@ const names: Record<string, string> = {
     </article>
   </section>
 </template>
+
+<style scoped>
+.range-tabs {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  gap: 2px;
+}
+.range-tabs button {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.range-tabs button.active {
+  background: var(--surface);
+  color: var(--primary);
+}
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 5px;
+}
+.cal-cell {
+  height: 24px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 600;
+  background: var(--bg);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+.cal-cell.ok {
+  background: rgb(16 185 129 / 0.16);
+  color: var(--green);
+  border-color: rgb(16 185 129 / 0.35);
+}
+.cal-cell.warn {
+  background: rgb(245 158 11 / 0.18);
+  color: var(--gold);
+  border-color: rgb(245 158 11 / 0.45);
+}
+</style>

@@ -115,6 +115,92 @@ async fn save_billing(
 async fn import_portal(d: tauri::State<'_, Desktop>, text: String) -> Result<Value, String> {
     d.controller.ask(Command::ImportPortalText(text)).await
 }
+#[tauri::command]
+async fn repair(d: tauri::State<'_, Desktop>, op: String) -> Result<Value, String> {
+    d.controller.repair(op).await
+}
+#[tauri::command]
+async fn import_config(d: tauri::State<'_, Desktop>, text: String) -> Result<Value, String> {
+    d.controller.ask(Command::ImportConfig(text)).await
+}
+fn open_portal_sync(app: &tauri::AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    if let Some(existing) = handle.get_webview_window("portal-sync") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = "https://ip.jlu.edu.cn/pay/"
+        .parse()
+        .map_err(|_| "营业厅地址无效")?;
+    let controller = handle.state::<Desktop>().controller.clone();
+    let app_for_title = handle.clone();
+    let synced = std::sync::Arc::new(AtomicBool::new(false));
+    let sync_script = r#"
+(function(){
+  if (location.hostname !== 'ip.jlu.edu.cn') return;
+  let sent = false;
+  function scan() {
+    if (sent || !document.body) return;
+    const raw = (document.body.innerText || '').trim();
+    if (!raw) return;
+    const hasBalance = /(余额|剩余金额|账户余额|预存款|当前余额)/.test(raw);
+    const hasMac = /([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12}/.test(raw);
+    const looksLikeInfo = /info\.php/i.test(location.pathname) || (hasBalance && (hasMac || /套餐|计费|用户信息|缴费记录/.test(raw)));
+    if (!looksLikeInfo) return;
+    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(s => s && /(余额|剩余|预存|MAC|物理地址|网卡|([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}|[0-9A-Fa-f]{12})/i.test(s));
+    const snippet = lines.join(' | ').slice(0, 380);
+    if (snippet) {
+      sent = true;
+      document.title = '__JLU_PORTAL_SYNC__:' + snippet;
+    }
+  }
+  setInterval(scan, 1000);
+  window.addEventListener('DOMContentLoaded', scan);
+  window.addEventListener('load', scan);
+})();
+"#;
+    WebviewWindowBuilder::new(&handle, "portal-sync", WebviewUrl::External(url))
+        .title("吉连 · 营业厅手登同步（不保存校园卡密码）")
+        .inner_size(860.0, 640.0)
+        .center()
+        .devtools(false)
+        .initialization_script(sync_script)
+        .on_navigation(|target| {
+            matches!(target.scheme(), "http" | "https")
+                && target.host_str() == Some("ip.jlu.edu.cn")
+        })
+        .on_document_title_changed(move |win, title| {
+            let Some(payload) = title.strip_prefix("__JLU_PORTAL_SYNC__:") else {
+                return;
+            };
+            let allowed = win
+                .url()
+                .ok()
+                .is_some_and(|u| u.host_str() == Some("ip.jlu.edu.cn"));
+            if !allowed || synced.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let text = payload.to_string();
+            let c = controller.clone();
+            let app_emit = app_for_title.clone();
+            tauri::async_runtime::spawn(async move {
+                match c.ask(Command::ImportPortalText(text)).await {
+                    Ok(_) => {
+                        let _ = app_emit.emit("notice", "已从营业厅同步余额与登记 MAC");
+                        let _ = win.close();
+                    }
+                    Err(_) => {
+                        let _ = app_emit.emit("notice", "进入营业厅信息页后将自动识别余额与 MAC");
+                    }
+                }
+            });
+        })
+        .build()
+        .map_err(|_| "无法打开内置营业厅同步窗口")?;
+    Ok(())
+}
 fn right_dock_geometry(app: &tauri::AppHandle) -> (f64, f64, f64, f64) {
     let mut w = 404.0_f64;
     let mut h = 668.0_f64;
@@ -165,6 +251,8 @@ async fn action(
         "logout" => Command::Disconnect,
         "forget" => Command::Forget,
         "history" => Command::History,
+        "export_csv" => Command::ExportCsv,
+        "export_config" => Command::ExportConfig,
         "speed_start" | "speed_start_cernet" => {
             Command::StartSpeed(jlu_core::speed::Target::Cernet)
         }
@@ -191,6 +279,18 @@ async fn action(
         }
         "portal" if !d.checking => {
             native::open_portal();
+            return Ok(Value::Null);
+        }
+        "portal_sync" if !d.checking => {
+            if d.controller.snapshot().demo {
+                return d
+                    .controller
+                    .ask(Command::ImportPortalText(
+                        "账户余额：60.00 元 MAC：02:00:00:00:00:01".into(),
+                    ))
+                    .await;
+            }
+            open_portal_sync(&app)?;
             return Ok(Value::Null);
         }
         "wifi_portal" if !d.checking => {
@@ -761,7 +861,9 @@ fn main() -> ExitCode {
             connect_account,
             manage_account,
             save_billing,
-            import_portal
+            import_portal,
+            repair,
+            import_config
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

@@ -22,6 +22,7 @@ const {
   run,
   save,
   portal,
+  portalSync,
   wifiPortal,
   refreshGateway,
   selectAccount,
@@ -170,10 +171,11 @@ function pickPlus30() {
         }}</span>
       </div>
       <div class="row date quick-dates">
-        <Button size="sm" @click="portal">1. 营业厅<ExternalLink :size="12" /></Button>
-        <Button size="sm" variant="primary" :disabled="busy" @click="importFromClipboard"
-          >2. 剪贴板导入</Button
+        <Button size="sm" variant="primary" :disabled="busy" @click="portalSync"
+          >内置同步</Button
         >
+        <Button size="sm" @click="portal">营业厅<ExternalLink :size="12" /></Button>
+        <Button size="sm" :disabled="busy" @click="importFromClipboard">剪贴板导入</Button>
         <Button size="sm" variant="ghost" @click="showCalibrate = !showCalibrate">{{
           showCalibrate ? '收起' : '校准'
         }}</Button>

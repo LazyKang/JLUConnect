@@ -102,6 +102,17 @@ export interface ParsedPortalInfo {
   balanceCents: number | null
   registeredMac: string | null
 }
+export interface WirelessScene {
+  kind: 'none' | 'jlu_wifi' | 'hotspot' | 'wifi_alongside_wired'
+  ssid: string
+}
+export interface DaySummary {
+  date: string
+  rx: number
+  tx: number
+  onlineSecs: number
+  drops: number
+}
 export interface Snapshot {
   status: 'offline' | 'connecting' | 'online' | 'paused' | 'retrying' | 'waiting' | 'suspended'
   message: string
@@ -118,6 +129,7 @@ export interface Snapshot {
   preferences: Prefs
   adapters: Adapter[]
   selected: Adapter | null
+  wireless?: WirelessScene
   connectedAt: number | null
   retryAt: number | null
   attempts: number
@@ -144,6 +156,7 @@ export interface Quality {
 }
 export interface Report {
   days: { date: string; rx: number; tx: number }[]
+  days30?: DaySummary[]
   quality: Quality[]
   events: { at: number; kind: string; detail: string }[]
   monthRx?: number
@@ -158,6 +171,8 @@ export interface Diagnosis {
   connectivity?: Connectivity
   checks: { name: string; ok: boolean; hint: string; level?: 'ok' | 'warn' | 'info' }[]
   portOwner: string | null
+  proxyDead?: boolean
+  proxyEnabled?: boolean
   demo: boolean
 }
 export const api = {
@@ -170,6 +185,8 @@ export const api = {
   saveBilling: (balanceYuan: number | null, registeredMac: string | null, clear = false) =>
     invoke('save_billing', { balanceYuan, registeredMac, clear }),
   importPortal: (text: string) => invoke<ParsedPortalInfo>('import_portal', { text }),
+  repair: (op: string) => invoke<{ message: string }>('repair', { op }),
+  importConfig: (text: string) => invoke<{ ok: boolean }>('import_config', { text }),
   save: (prefs: Prefs) => invoke('save', { prefs }),
   action: <T = void>(op: string) => invoke<T>('action', { op }),
   watch: (cb: (s: Snapshot) => void) => listen<Snapshot>('session', (e) => cb(e.payload)),

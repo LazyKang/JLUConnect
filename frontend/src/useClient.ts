@@ -232,9 +232,62 @@ export function useClient() {
     await run(() => api.action(what))
   }
   const portal = () => run(() => api.action('portal'))
+  const portalSync = () =>
+    run(
+      () => api.action('portal_sync'),
+      state.value?.demo ? '演示模式：已模拟同步营业厅数据' : '已打开内置营业厅，登录后将自动同步',
+    )
   const wifiPortal = () => run(() => api.action('wifi_portal'))
   const demo = () => run(() => api.action('demo'))
   const refreshGateway = () => run(() => api.action('refresh_gateway'), '已刷新校方计费数据')
+  async function repairNetwork(op: string) {
+    if (busy.value) return
+    busy.value = true
+    try {
+      const res = await api.repair(op)
+      tell(res?.message || '已执行修复操作')
+      await sync()
+      if (op !== 'open_network_settings') void diagnose()
+    } catch (e) {
+      tell(e)
+    } finally {
+      busy.value = false
+    }
+  }
+  async function exportCsv() {
+    try {
+      const res = await api.action<{ csv: string; path: string }>('export_csv')
+      try {
+        await navigator.clipboard.writeText(res.csv)
+      } catch {}
+      tell(res.path ? '已导出 CSV 并复制到剪贴板' : '已复制 30 日流量 CSV')
+    } catch (e) {
+      tell(e)
+    }
+  }
+  async function exportConfig() {
+    try {
+      const res = await api.action<{ json: string; path: string }>('export_config')
+      try {
+        await navigator.clipboard.writeText(res.json)
+      } catch {}
+      tell(res.path ? '已备份配置 JSON（不含密码）并复制' : '已复制配置备份 JSON（不含密码）')
+    } catch (e) {
+      tell(e)
+    }
+  }
+  async function importConfig(raw: string) {
+    if (!raw.trim()) {
+      tell('请先粘贴导出的配置 JSON')
+      return false
+    }
+    try {
+      await run(() => api.importConfig(raw), '配置已导入（保留现有账号与密码）')
+      return true
+    } catch {
+      return false
+    }
+  }
   async function selectAccount(id: string) {
     await run(() => api.manageAccount('select', id), '已切换默认账号')
   }
@@ -455,9 +508,14 @@ export function useClient() {
     connect,
     simulate,
     portal,
+    portalSync,
     wifiPortal,
     demo,
     refreshGateway,
+    repairNetwork,
+    exportCsv,
+    exportConfig,
+    importConfig,
     selectAccount,
     exportDiag,
     saveServer,

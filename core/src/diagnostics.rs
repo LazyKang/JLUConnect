@@ -76,14 +76,61 @@ async fn diagnosis(view: &Snapshot) -> Value {
         "检查自动获取 DNS 设置",
     );
     let health = connectivity::inspect(view).await;
-    push_check(
-        &mut checks,
-        "系统代理",
-        !health.proxy,
-        "info",
-        "未启用系统代理",
-        "检测到代理或 PAC。检测按有线地址直连，浏览器结果可能不同",
-    );
+    let proxy = if view.demo {
+        platform::SystemProxy::default()
+    } else {
+        platform::system_proxy()
+    };
+    let mut proxy_dead = false;
+    if !view.demo && proxy.enabled {
+        if let Some(addr) = platform::parse_local_proxy_addr(&proxy.server) {
+            proxy_dead = tokio::time::timeout(
+                std::time::Duration::from_millis(400),
+                tokio::net::TcpStream::connect(addr),
+            )
+            .await
+            .map(|r| r.is_err())
+            .unwrap_or(true);
+        }
+    }
+    if proxy_dead {
+        push_check(
+            &mut checks,
+            "系统代理",
+            false,
+            "warn",
+            "未启用系统代理",
+            "检测到系统代理指向的本机端口无响应，可能导致浏览器无法上网，建议一键关闭系统代理",
+        );
+    } else {
+        push_check(
+            &mut checks,
+            "系统代理",
+            !health.proxy,
+            "info",
+            "未启用系统代理",
+            "检测到代理或 PAC。检测按有线地址直连，浏览器结果可能不同",
+        );
+    }
+    if view.wireless.kind == "jlu_wifi" {
+        push_check(
+            &mut checks,
+            "校园无线场景",
+            true,
+            "info",
+            &format!("已识别校园无线 {}，可使用网页认证入口", view.wireless.ssid),
+            "",
+        );
+    } else if view.wireless.kind == "hotspot" {
+        push_check(
+            &mut checks,
+            "无线网络场景",
+            true,
+            "info",
+            "当前通过无线/热点联网，有线认证处于待机状态",
+            "",
+        );
+    }
     for (name, route) in [
         ("认证流量路由", health.campus_route),
         ("外网流量路由", health.public_route),
@@ -160,6 +207,8 @@ async fn diagnosis(view: &Snapshot) -> Value {
     json!({
         "checks": checks,
         "portOwner": busy.ok().flatten(),
+        "proxyDead": proxy_dead,
+        "proxyEnabled": proxy.enabled,
         "connectivity": health,
         "demo": view.demo
     })

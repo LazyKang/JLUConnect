@@ -551,3 +551,19 @@ async fn speed_cancels_on_window_close_and_clear_discards_results() {
         .is_err());
     c.ask(Command::Quit).await.unwrap();
 }
+
+#[tokio::test]
+async fn export_csv_config_backup_and_demo_repair_work() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    let csv = c.ask(Command::ExportCsv).await.unwrap();
+    assert!(csv["csv"].as_str().unwrap().contains("日期,下载(MB)"));
+    let exported = c.ask(Command::ExportConfig).await.unwrap();
+    let json_text = exported["json"].as_str().unwrap().to_string();
+    assert!(!json_text.contains("password"));
+    assert!(!json_text.contains("accounts"));
+    c.ask(Command::ImportConfig(json_text)).await.unwrap();
+    let rep = c.repair("flush_dns".into()).await.unwrap();
+    assert!(rep["message"].as_str().unwrap().contains("DNS"));
+    c.ask(Command::Quit).await.unwrap();
+}

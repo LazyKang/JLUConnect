@@ -27,6 +27,7 @@ const {
   toggleTheme,
   dockRight,
   portal,
+  wifiPortal,
   confirmAction,
   loadError,
   pending,
@@ -95,6 +96,10 @@ const {
             <div v-if="billing?.macMismatch && page !== 'account'" class="banner">
               <AlertCircle /><span>有线 MAC 与营业厅登记不一致</span>
               <button @click="portal">营业厅</button>
+            </div>
+            <div v-if="state.wireless?.kind === 'jlu_wifi' && state.status !== 'online'" class="banner">
+              <AlertCircle /><span>已连接校园无线 {{ state.wireless.ssid }}</span>
+              <button @click="wifiPortal">网页认证</button>
             </div>
 
             <HomeView v-if="page === 'home'" :client="client" />
