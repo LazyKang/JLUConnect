@@ -1,0 +1,166 @@
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+
+declare global {
+  interface Window {
+    __JLU_CHECK__?: boolean
+  }
+}
+export interface Prefs {
+  adapterId: string
+  autoLogin: boolean
+  retry: boolean
+  wake: boolean
+  startAtLogin: boolean
+  theme: 'system' | 'dark' | 'light'
+  accent: 'blue' | 'teal' | 'violet'
+  compact: boolean
+  traySpeed: boolean
+  reminder: string
+  quiet: boolean
+  hotkey: boolean
+  quotaGb?: number
+  serverIp?: string
+  serverPort?: number
+}
+export interface SavedAccount {
+  id: string
+  hint: string
+  label: string
+}
+export interface Adapter {
+  id: string
+  name: string
+  ip: string | null
+  ipv6: string | null
+  up: boolean
+  routed: boolean
+  gateway: boolean
+  dns: boolean
+  speed: number
+}
+export interface GatewayUsage {
+  usedMinutes: number
+  usedFlowKb: number
+  gatewayBalanceCents: number | null
+  fetchedAt: number
+}
+export interface BillingView {
+  syncedBalanceCents: number | null
+  syncedDate: string
+  estimatedBalanceCents: number | null
+  paidThrough: string
+  remainingMonths: number
+  alert: 'none' | 'low' | 'zero' | 'arrears'
+  registeredMac: string
+  currentMac: string
+  macMismatch: boolean
+}
+export interface ParsedPortalInfo {
+  balanceCents: number | null
+  registeredMac: string | null
+}
+export interface Snapshot {
+  status: 'offline' | 'connecting' | 'online' | 'paused' | 'retrying' | 'waiting' | 'suspended'
+  message: string
+  failure: string | null
+  demo: boolean
+  legacyBusy: boolean
+  accountHint: string
+  sessionHint: string
+  sessionAccountId: string
+  temporaryAccount: boolean
+  billingNeedsReview: boolean
+  accounts?: SavedAccount[]
+  activeAccountId?: string
+  preferences: Prefs
+  adapters: Adapter[]
+  selected: Adapter | null
+  connectedAt: number | null
+  retryAt: number | null
+  attempts: number
+  latency: number | null
+  misses: number
+  samples: { at: number; seconds: number; down: number; up: number }[]
+  rx: number
+  tx: number
+  monthBytes?: number
+  quotaDue?: boolean
+  gatewayUsage?: GatewayUsage | null
+  billing?: BillingView
+  historyRevision: number
+  storageWarning: boolean
+  reminderDue: boolean
+}
+export interface Quality {
+  received: number
+  missed: number
+  totalMs: number
+  pairs: number
+  deltaMs: number
+}
+export interface Report {
+  days: { date: string; rx: number; tx: number }[]
+  quality: Quality[]
+  events: { at: number; kind: string; detail: string }[]
+  monthRx?: number
+  monthTx?: number
+  todayOnlineSecs?: number
+  weekOnlineSecs?: number
+  monthOnlineSecs?: number
+  weekDrops?: number
+  monthDrops?: number
+}
+export interface Diagnosis {
+  checks: { name: string; ok: boolean; hint: string; level?: 'ok' | 'warn' | 'info' }[]
+  portOwner: string | null
+  proxyServer?: string | null
+  demo: boolean
+}
+export const api = {
+  state: () => invoke<Snapshot>('snapshot'),
+  login: (user: string, password: string, remember: boolean) =>
+    invoke('login', { user, password, remember }),
+  connectAccount: (id: string) => invoke('connect_account', { id }),
+  manageAccount: (op: 'select' | 'forget', id: string, label?: string) =>
+    invoke('manage_account', { op, id, label }),
+  saveBilling: (balanceYuan: number | null, registeredMac: string | null, clear = false) =>
+    invoke('save_billing', { balanceYuan, registeredMac, clear }),
+  importPortal: (text: string) => invoke<ParsedPortalInfo>('import_portal', { text }),
+  save: (prefs: Prefs) => invoke('save', { prefs }),
+  action: <T = void>(op: string) => invoke<T>('action', { op }),
+  watch: (cb: (s: Snapshot) => void) => listen<Snapshot>('session', (e) => cb(e.payload)),
+  notices: (cb: (msg: string) => void) => listen<string>('notice', (e) => cb(e.payload)),
+  window: () => getCurrentWindow(),
+}
+export const bytes = (n: number, rate = false) => {
+  const i = Math.min(Math.max(0, Math.floor(Math.log(Math.max(1, n)) / Math.log(1024))), 4)
+  return [
+    (n / 1024 ** i).toFixed(i === 0 ? 0 : i > 1 ? 2 : 1),
+    ['B', 'KB', 'MB', 'GB', 'TB'][i] + (rate ? '/s' : ''),
+  ] as const
+}
+export const amount = (n: number) => bytes(n).join(' ')
+export function duration(s: number) {
+  const t = Math.max(0, Math.floor(s))
+  return [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60]
+    .map((x) => String(x).padStart(2, '0'))
+    .join(':')
+}
+export function formatMinutes(mins: number) {
+  const m = Math.max(0, Math.floor(mins))
+  const h = Math.floor(m / 60)
+  const r = m % 60
+  return h > 0 ? `${h} 小时 ${r} 分` : `${r} 分钟`
+}
+export function formatTime(t: number) {
+  return new Date(t * 1000).toLocaleString('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  })
+}

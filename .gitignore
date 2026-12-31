@@ -1,28 +1,20 @@
-# Build & IDE outputs
-bin/
-obj/
-artifacts/
-.vs/
-*.user
-*.suo
-*.userosscache
-*.sln.docstates
-
-# Test outputs
-TestResults/
-*.trx
-*.coverage
-
-# Runtime data, settings & logs
+target/
+frontend/node_modules/
+frontend/dist/
+src-tauri/gen/
+*.local
+*.pdb
+*.tmp
+*.log
+*.sqlite*
+*.db*
 data/
+out/
+tools/
 logs/
 portable.flag
-settings.json
-settings.json.bak
-settings.json.tmp
-*.db
-*.db-wal
-*.db-shm
-*.log
+settings.json*
 *.zip
-.update.lock
+*.trx
+tests/node_modules/
+.ui-test-cache/

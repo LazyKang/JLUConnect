@@ -1,0 +1,6 @@
+{
+  "name": "jlu-connect-ui-tests",
+  "private": true,
+  "scripts": { "test": "node ui.cjs" },
+  "devDependencies": { "playwright-core": "1.56.1" }
+}
