@@ -739,6 +739,73 @@ pub fn route_to(target: Ipv4Addr, selected_index: u32) -> &'static str {
     }
 }
 
+fn sockaddr6(addr: Ipv6Addr) -> SOCKADDR_IN6 {
+    let mut out = SOCKADDR_IN6 {
+        sin6_family: AF_INET6,
+        ..Default::default()
+    };
+    out.sin6_addr.u.Byte = addr.octets();
+    out
+}
+
+pub(crate) fn v6_on_adapter(target: Ipv6Addr, adapter: &Adapter) -> bool {
+    let mut index = 0;
+    let addr = sockaddr6(target);
+    unsafe {
+        GetBestInterfaceEx((&addr as *const SOCKADDR_IN6).cast(), &mut index) == 0
+            && index == adapter.index
+    }
+}
+
+pub(crate) fn transfer_counters(adapter: &Adapter) -> Option<(u64, u64)> {
+    let mut row = MIB_IF_ROW2 {
+        InterfaceIndex: adapter.index,
+        ..Default::default()
+    };
+    if unsafe { GetIfEntry2(&mut row) } != 0
+        || row.OperStatus != 1
+        || row.PhysicalAddressLength != 6
+        || row.PhysicalAddress[..6] != adapter.mac
+    {
+        return None;
+    }
+    Some((row.InOctets, row.OutOctets))
+}
+
+pub(crate) fn echo6_from(source: Ipv6Addr, target: Ipv6Addr) -> Option<u32> {
+    unsafe {
+        let h = Icmp6CreateFile();
+        if h.is_null() || h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let data = [0x4au8; 32];
+        // Synchronous call. Leave space for the reply, payload, errors and IO_STATUS_BLOCK.
+        let mut buf = [0u64; 64];
+        let n = Icmp6SendEcho2(
+            h,
+            null_mut(),
+            None,
+            null(),
+            &sockaddr6(source),
+            &sockaddr6(target),
+            data.as_ptr().cast(),
+            data.len() as u16,
+            null(),
+            buf.as_mut_ptr().cast(),
+            size_of::<[u64; 64]>() as u32,
+            750,
+        );
+        IcmpCloseHandle(h);
+        if n == 0 {
+            return None;
+        }
+        let reply = &*buf.as_ptr().cast::<ICMPV6_ECHO_REPLY_LH>();
+        let address = reply.Address.sin6_addr;
+        (reply.Status == 0 && address.map(u16::from_be) == target.segments())
+            .then_some(reply.RoundTripTime)
+    }
+}
+
 /// One bounded synchronous echo. The speed test calls this on a blocking worker.
 pub(crate) fn echo_from(source: Ipv4Addr, target: Ipv4Addr) -> Option<u32> {
     unsafe {

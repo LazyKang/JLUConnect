@@ -18,3 +18,4 @@ settings.json*
 *.trx
 tests/node_modules/
 .ui-test-cache/
+.cred-*

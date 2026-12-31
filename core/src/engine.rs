@@ -35,8 +35,7 @@ pub struct Sample {
 #[derive(Clone, Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
-    #[serde(skip)]
-    generation: u64,
+    pub generation: u64,
     pub status: String,
     pub message: String,
     pub failure: Option<Failure>,
@@ -70,7 +69,22 @@ pub struct Snapshot {
     pub storage_warning: bool,
     pub reminder_due: bool,
 }
+/// An account alone cannot distinguish a reconnect or a new temporary login.
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BillingSession {
+    generation: u64,
+    session_account_id: String,
+    temporary_account: bool,
+}
 impl Snapshot {
+    pub fn billing_session(&self) -> BillingSession {
+        BillingSession {
+            generation: self.generation,
+            session_account_id: self.session_account_id.clone(),
+            temporary_account: self.temporary_account,
+        }
+    }
     pub fn brief(&self) -> Value {
         json!({"status":self.status,"message":self.message,"demo":self.demo,"failure":self.failure,
                "connectedAt":self.connected_at,"latency":self.latency,"attempts":self.attempts,
@@ -99,7 +113,7 @@ pub enum Command {
     ExportCsv,
     ExportConfig,
     ImportConfig(String),
-    StartSpeed(crate::speed::Target),
+    StartSpeed(crate::speed::Options),
     CancelSpeed,
     Clear,
     ApplyGateway {
@@ -107,11 +121,15 @@ pub enum Command {
         usage: GatewayUsage,
     },
     SaveBilling {
+        session: BillingSession,
         balance_yuan: Option<f64>,
         registered_mac: Option<String>,
         clear: bool,
     },
-    ImportPortalText(String),
+    ImportPortalText {
+        session: BillingSession,
+        text: String,
+    },
     Suspend,
     Resume,
     Quit,
@@ -333,6 +351,19 @@ impl Machine {
                 }
             }
         }
+        // Only attempt migration for known profiles in this installation, never in demo mode.
+        #[cfg(unix)]
+        let migration_warning = dir.as_deref().is_some_and(|dir| {
+            let mut failed = Vault::new(dir).migrate_if_needed().is_err();
+            for account in &config.accounts {
+                failed |= Vault::for_account(dir, &account.id)
+                    .migrate_if_needed()
+                    .is_err();
+            }
+            failed
+        });
+        #[cfg(windows)]
+        let migration_warning = false;
         let history = History::open(dir.as_deref()).map_err(|_| "无法打开本地历史记录")?;
         let view = Snapshot {
             generation: 0,
@@ -369,6 +400,7 @@ impl Machine {
             quota_due: false,
             speed: crate::speed::Progress {
                 stage: "idle",
+                options: Default::default(),
                 target: Default::default(),
                 live: None,
                 error: None,
@@ -377,7 +409,7 @@ impl Machine {
             gateway_usage: None,
             billing: BillingView::default(),
             history_revision: 0,
-            storage_warning: false,
+            storage_warning: migration_warning,
             reminder_due: false,
         };
         let mut x = Self {

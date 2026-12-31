@@ -53,7 +53,10 @@ impl Failure {
             MissingCredential => "请填写校园网账号与密码",
             OtherClient => "旧版吉连仍在运行，已阻止重复认证。请先从旧版托盘退出",
             AdapterMissing => "请选择可用的物理有线网卡",
+            #[cfg(windows)]
             CredentialStore => "无法访问 Windows 凭据管理器",
+            #[cfg(unix)]
+            CredentialStore => "无法访问系统密钥库，请解锁后重试或使用临时登录",
             Storage => "无法写入本地配置",
         }
     }

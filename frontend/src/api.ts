@@ -58,7 +58,25 @@ export interface Connectivity {
   checkedAt: number
 }
 export type SpeedTarget = 'campus' | 'cernet' | 'cloudflare'
+export type SpeedFamily = 'ipv4' | 'ipv6'
+export interface SpeedOptions {
+  target: SpeedTarget | null
+  family: SpeedFamily
+}
+export interface SpeedDetails {
+  legacyProfile?: string
+  family: SpeedFamily
+  automatic: boolean
+  linkMbps: number
+  nicDownload: number | null
+  nicUpload: number | null
+  downloadStreams: number
+  uploadStreams: number
+  downloadMs: number
+  uploadMs: number
+}
 export interface Measurement {
+  details?: SpeedDetails | null
   at: number
   target?: SpeedTarget
   download: number
@@ -68,6 +86,8 @@ export interface Measurement {
   loss: number | null
 }
 export interface SpeedLive {
+  resolved?: SpeedTarget | null
+  details?: SpeedDetails | null
   download: number | null
   upload: number | null
   latency: number | null
@@ -77,6 +97,7 @@ export interface SpeedLive {
   curve: number[]
 }
 export interface SpeedProgress {
+  options?: SpeedOptions
   stage: 'idle' | 'preparing' | 'latency' | 'download' | 'upload' | 'cancelled' | 'failed' | 'complete'
   target?: SpeedTarget
   live?: SpeedLive | null
@@ -114,6 +135,7 @@ export interface DaySummary {
   drops: number
 }
 export interface Snapshot {
+  generation: number
   status: 'offline' | 'connecting' | 'online' | 'paused' | 'retrying' | 'waiting' | 'suspended'
   message: string
   failure: string | null
@@ -175,6 +197,10 @@ export interface Diagnosis {
   proxyEnabled?: boolean
   demo: boolean
 }
+// Only send the session identity that was current when the user initiated the operation.
+function billingSession({ generation, sessionAccountId, temporaryAccount }: Snapshot) {
+  return { generation, sessionAccountId, temporaryAccount }
+}
 export const api = {
   state: () => invoke<Snapshot>('snapshot'),
   login: (user: string, password: string, remember: boolean) =>
@@ -182,12 +208,15 @@ export const api = {
   connectAccount: (id: string) => invoke('connect_account', { id }),
   manageAccount: (op: 'select' | 'forget', id: string, label?: string) =>
     invoke('manage_account', { op, id, label }),
-  saveBilling: (balanceYuan: number | null, registeredMac: string | null, clear = false) =>
-    invoke('save_billing', { balanceYuan, registeredMac, clear }),
-  importPortal: (text: string) => invoke<ParsedPortalInfo>('import_portal', { text }),
+  saveBilling: (view: Snapshot, balanceYuan: number | null, registeredMac: string | null, clear = false) =>
+    invoke('save_billing', { session: billingSession(view), balanceYuan, registeredMac, clear }),
+  importPortal: (view: Snapshot, text: string) =>
+    invoke<ParsedPortalInfo>('import_portal', { session: billingSession(view), text }),
+  portalSync: (view: Snapshot) => invoke('portal_sync', { session: billingSession(view) }),
   repair: (op: string) => invoke<{ message: string }>('repair', { op }),
   importConfig: (text: string) => invoke<{ ok: boolean }>('import_config', { text }),
   save: (prefs: Prefs) => invoke('save', { prefs }),
+  startSpeed: (options: SpeedOptions) => invoke('start_speed', { options }),
   action: <T = void>(op: string) => invoke<T>('action', { op }),
   watch: (cb: (s: Snapshot) => void) => listen<Snapshot>('session', (e) => cb(e.payload)),
   notices: (cb: (msg: string) => void) => listen<string>('notice', (e) => cb(e.payload)),

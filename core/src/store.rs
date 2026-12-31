@@ -573,13 +573,31 @@ impl Config {
         write(&path, &bytes).map_err(|_| "本地设置写入失败".into())
     }
 }
+fn local_data_root() -> Option<PathBuf> {
+    let existing = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(windows)]
+    return existing;
+    #[cfg(unix)]
+    existing.or_else(|| {
+        #[cfg(target_os = "macos")]
+        return std::env::var_os("HOME")
+            .map(|p| PathBuf::from(p).join("Library/Application Support"));
+        #[cfg(not(target_os = "macos"))]
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")))
+    })
+}
+
 pub fn data_dir() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|_| "无法定位程序")?;
     let folder = exe.parent().ok_or("无法定位目录")?;
     let dir = if folder.join("portable.flag").is_file() {
         folder.join("data")
     } else {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("本地目录不可用")?)
+        local_data_root()
+            .ok_or("本地目录不可用")?
             .join("JLUConnect-Rust")
     };
     fs::create_dir_all(&dir).map_err(|_| "无法建立本地数据目录")?;
@@ -999,6 +1017,7 @@ mod tests {
             h.save_speed(&crate::speed::Measurement {
                 at,
                 target: crate::speed::Target::Campus,
+                details: None,
                 download: 80.5,
                 upload: 22.4,
                 latency: None,

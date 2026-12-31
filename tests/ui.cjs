@@ -31,6 +31,18 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
       return route.fulfill({ path: file })
     })
     await page.addInitScript(() => {
+      // All clipboard operations stay inside the fixture. Exercise both success and failure.
+      window.__denyCopy = true
+      window.__exportPath = ''
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (value) => {
+            if (window.__denyCopy) throw Error('simulated clipboard failure')
+            window.__copied = value
+          },
+        },
+      })
       const a = {
         name: '演示以太网',
         id: 'example',
@@ -45,6 +57,7 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
         checkedAt: now, campusRoute: 'wired', publicRoute: 'tunnel', proxy: true,
       }
       const state = {
+        generation: 31,
         speed: { stage: 'idle', error: null, history: [] },
         gatewayUsage: { usedMinutes: 638, usedFlowKb: 1320000, fetchedAt: now - 1900, gatewayBalanceCents: 9000 },
         billing: {
@@ -139,8 +152,9 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
           if (cmd === 'action' && payload.op === 'export_csv')
             return { csv: '日期,下载(MB)\r\n2026-12-31,100.00', path: '' }
           if (cmd === 'action' && payload.op === 'export_config')
-            return { json: '{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}', path: '' }
-          if (cmd === 'action' && payload.op === 'portal_sync') {
+            return { json: '{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}', path: window.__exportPath }
+          if (cmd === 'portal_sync') {
+            window.__portalOwner = payload.session
             Object.assign(state.billing, { source: 'portal', stale: false, syncedAt: now, estimatedBalanceCents: 6000, syncedBalanceCents: 6000 })
             return { balanceCents: 6000, registeredMac: '02:00:00:00:00:01' }
           }
@@ -149,23 +163,32 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
             return { message: '已执行修复：' + payload.op }
           }
           if (cmd === 'import_config') {
+            if (payload.text === '{bad') throw '配置备份格式无效，请粘贴吉连导出的 JSON 配置'
             window.__importedConfig = payload.text
             return { ok: true }
           }
           if (cmd === 'action' && payload.op === 'connectivity') return health
           if (cmd === 'action' && payload.op === 'doctor')
             return { connectivity: health, proxyDead: true, proxyEnabled: true, checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
-          if (cmd === 'action' && payload.op.startsWith('speed_start')) {
-            const target =
-              payload.op === 'speed_start_cloudflare'
-                ? 'cloudflare'
-                : payload.op === 'speed_start_campus'
-                  ? 'campus'
-                  : 'cernet'
+          if (cmd === 'start_speed') {
+            const opts = payload.options
+            window.__speedOptions = opts
+            const target = opts.target ?? 'cernet'
+            state.speed.options = opts
             state.speed.target = target
+            if (opts.family === 'ipv6' && opts.target === 'campus') {
+              state.speed.stage = 'failed'
+              state.speed.error = '此节点没有可用的 IPv6 地址'
+              return
+            }
+            state.speed.error = null
+            const details = { family: opts.family, automatic: !opts.target,
+              linkMbps: 1000, nicDownload: 701.1, nicUpload: 330.2,
+              downloadStreams: 6, uploadStreams: 4, downloadMs: 3100, uploadMs: 2600 }
             if (++tests === 1) {
               state.speed.stage = 'download'
               state.speed.live = {
+                resolved: target, details: { ...details, uploadStreams: 0, nicUpload: null },
                 download: 512.8,
                 upload: null,
                 latency: 15,
@@ -178,10 +201,12 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
               state.speed.stage = 'complete'
               state.speed.live = null
               state.speed.history = [
-                { at: now, target: 'cernet', download: 682.4, upload: 318.6, latency: 15.2, jitter: 0.5, loss: 0 },
+                { at: now, target, details, download: 682.4, upload: 318.6, latency: 15.2, jitter: 0.5, loss: 0 },
                 { at: now - 900, target: 'campus', download: 924.5, upload: 858.2, latency: 0, jitter: 0, loss: 0 },
                 { at: now - 1800, target: 'cloudflare', download: 132.6, upload: 145.6, latency: 50, jitter: 0, loss: 0 },
-                { at: now - 3600, target: 'cernet', download: 625.0, upload: 340.0, latency: null, jitter: null, loss: null },
+                { at: now - 2100, target: 'cernet', details: { ...details, family: 'ipv4', legacyProfile: 'quick' }, download: 23.0, upload: 44.0, latency: 20, jitter: 0, loss: 0 },
+                { at: now - 2700, target: 'cernet', details: { ...details, family: 'ipv6', legacyProfile: 'precise' }, download: 899.0, upload: 440.0, latency: 10, jitter: 0, loss: 0 },
+                { at: now - 3600, target: 'cernet', details: { ...details, family: 'ipv4', legacyProfile: 'standard' }, download: 625.0, upload: 340.0, latency: null, jitter: null, loss: null },
               ]
             }
           }
@@ -265,9 +290,12 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await button('30 日').click()
     await button('7 日').click()
     await button('CSV').click()
+    await page.getByText('流量报表导出失败', { exact: false }).waitFor()
     await capture('history')
     await nav('测速')
     await capture('speed')
+    assert.equal(await page.getByRole('group', { name: '测速模式' }).count(), 0)
+    assert.equal(await page.getByRole('button', { name: /^(快速|标准|精准)$/ }).count(), 0)
     await button('开始测速').click()
     await page.getByText('正在测试下载 · 62%').waitFor()
     await page.getByText('512.8').waitFor()
@@ -278,12 +306,25 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await page.getByText('≈ 85.3 MB/s').waitFor()
     await page.getByText('较上次 +9.2%').waitFor()
     await page.getByText('较上次 -6.3%').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.__speedOptions), {target: null, family: 'ipv4'})
+    await page.getByText('↓ 701.1').waitFor()
     await capture('speed-result')
     await button('校内').click()
     await page.getByText('≈ 115.6 MB/s').waitFor()
     await button('国际').click()
     await page.getByText('≈ 16.6 MB/s').waitFor()
     await button('教育网').click()
+    await button('IPv6').click()
+    await page.getByText('≈ 112.4 MB/s').waitFor()
+    assert.equal(await page.getByText('较上次 +9.2%').count(), 0)
+    await button('校内').click()
+    await button('开始测速').click()
+    await page.getByText('此节点没有可用的 IPv6 地址').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.__speedOptions), {target: 'campus', family: 'ipv6'})
+    await page.locator('button.record').first().click()
+    await button('按此节点复测').click()
+    await page.waitForFunction(() => window.__speedOptions.target === 'cernet')
+    assert.deepEqual(await page.evaluate(() => window.__speedOptions), {target: 'cernet', family: 'ipv4'})
     await nav('诊断')
     await page.getByText('检查正常').waitFor({ timeout: 3000 })
     await button('关闭失效代理').click()
@@ -305,12 +346,32 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await button('保存校准').click()
     await button('校准').waitFor()
     assert.equal((await page.evaluate(() => window.__calibration)).balanceYuan, null)
+    const owner = { generation: 31, sessionAccountId: '', temporaryAccount: false }
+    assert.deepEqual((await page.evaluate(() => window.__calibration)).session, owner)
+    await button('内置同步').click()
+    await page.getByText('¥ 60.00').waitFor()
+    assert.deepEqual(await page.evaluate(() => window.__portalOwner), owner)
     await nav('设置')
     await button('导出配置').click()
+    await page.getByText('配置备份导出失败', { exact: false }).waitFor()
+    await page.evaluate(() => { window.__exportPath = 'exports/test.json' })
+    await button('导出配置').click()
+    await page.getByText('已保存到 exports，剪贴板写入失败', { exact: false }).waitFor()
+    await page.evaluate(() => { window.__denyCopy = false })
+    await button('导出配置').click()
+    await page.getByText('已保存到 exports 并复制', { exact: false }).waitFor()
+    assert.ok((await page.evaluate(() => window.__copied)).includes('preferences'))
     await button('导入配置').click()
+    const input = page.getByPlaceholder('粘贴吉连导出的配置 JSON 内容')
+    await input.fill('{bad')
+    await button('确认导入').click()
+    await page.getByText('配置备份格式无效', { exact: false }).waitFor()
+    assert.ok(await input.isVisible())
+    assert.equal(await input.inputValue(), '{bad')
     await page.getByPlaceholder('粘贴吉连导出的配置 JSON 内容').fill('{"version":"0.9.0","exportedAt":1,"preferences":{"theme":"dark"},"reminder":""}')
     await button('确认导入').click()
     assert.ok((await page.evaluate(() => window.__importedConfig)).includes('0.9.0'))
+    await input.waitFor({ state: 'hidden' })
     await page.getByText('深色').click()
     await page.getByRole('switch', { name: '紧凑首页' }).click()
     await page.waitForSelector('#desktop.dark.compact', { timeout: 3000 })

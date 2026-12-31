@@ -62,7 +62,7 @@ pub(crate) fn client_for(
         .resolve(host, remote)
         .timeout(limit)
         .connect_timeout(Duration::from_secs(4))
-        .user_agent("JLUConnect/0.8")
+        .user_agent(concat!("JLUConnect/", env!("CARGO_PKG_VERSION")))
         .build()
 }
 

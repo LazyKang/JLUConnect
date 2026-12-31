@@ -37,9 +37,10 @@ const {
   calMac,
 } = props.client
 
-async function importText(raw: string) {
+async function importText(raw: string, view = state.value) {
+  if (!view || !online.value) return tell('请先连接校园网')
   try {
-    const res = await api.importPortal(raw)
+    const res = await api.importPortal(view, raw)
     const parts: string[] = []
     if (res.balanceCents != null) parts.push('余额 ¥ ' + (res.balanceCents / 100).toFixed(2))
     if (res.registeredMac) parts.push('MAC ' + res.registeredMac)
@@ -51,11 +52,11 @@ async function importText(raw: string) {
   }
 }
 async function importFromClipboard() {
-  const owner = state.value?.sessionAccountId
-  const started = state.value?.connectedAt
+  const view = state.value
+  if (!view || !online.value) return tell('请先连接校园网')
   try {
     const text = await navigator.clipboard.readText()
-    if (!online.value || state.value?.sessionAccountId !== owner || state.value?.connectedAt !== started) {
+    if (!online.value || state.value?.sessionAccountId !== view.sessionAccountId || state.value?.generation !== view.generation) {
       tell('连接已变化，请重新导入')
       return
     }
@@ -64,7 +65,7 @@ async function importFromClipboard() {
       tell('剪贴板为空，请先在营业厅「信息」页复制')
       return
     }
-    await importText(text)
+    await importText(text, view)
   } catch {
     showCalibrate.value = true
     tell('请直接粘贴到下方输入框')
@@ -82,12 +83,14 @@ async function submitCalibration() {
     tell('请至少填写余额或登记 MAC')
     return
   }
-  await run(() => api.saveBilling(balanceNum, mac === '' ? null : mac, false), '已保存校准')
-  resetAccountForm()
+  const view = state.value
+  if (!view || !online.value) return tell('请先连接校园网')
+  if (await run(() => api.saveBilling(view, balanceNum, mac || null), '已保存校准')) resetAccountForm()
 }
 async function clearBilling() {
-  await run(() => api.saveBilling(null, null, true), '已清除本地校准')
-  resetAccountForm()
+  const view = state.value
+  if (!view || !online.value) return tell('请先连接校园网')
+  if (await run(() => api.saveBilling(view, null, null, true), '已清除本地校准')) resetAccountForm()
 }
 async function clearReminder() {
   reminder.value = ''
@@ -171,11 +174,11 @@ function pickPlus30() {
         }}</span>
       </div>
       <div class="row date quick-dates">
-        <Button size="sm" variant="primary" :disabled="busy" @click="portalSync"
+        <Button size="sm" variant="primary" :disabled="busy || !online" @click="portalSync"
           >内置同步</Button
         >
         <Button size="sm" @click="portal">营业厅<ExternalLink :size="12" /></Button>
-        <Button size="sm" :disabled="busy" @click="importFromClipboard">剪贴板导入</Button>
+        <Button size="sm" :disabled="busy || !online" @click="importFromClipboard">剪贴板导入</Button>
         <Button size="sm" variant="ghost" @click="showCalibrate = !showCalibrate">{{
           showCalibrate ? '收起' : '校准'
         }}</Button>
@@ -191,7 +194,7 @@ function pickPlus30() {
           <Button
             size="sm"
             variant="primary"
-            :disabled="busy || !portalPaste.trim()"
+            :disabled="busy || !online || !portalPaste.trim()"
             @click="importText(portalPaste)"
             >识别导入</Button
           >
@@ -207,14 +210,14 @@ function pickPlus30() {
           </label>
         </div>
         <div class="row date quick-dates">
-          <Button size="sm" variant="primary" :disabled="busy" @click="submitCalibration"
+          <Button size="sm" variant="primary" :disabled="busy || !online" @click="submitCalibration"
             >保存校准</Button
           >
           <Button
             v-if="billing?.syncedBalanceCents != null || billing?.registeredMac"
             size="sm"
             variant="ghost"
-            :disabled="busy"
+            :disabled="busy || !online"
             @click="clearBilling"
             >清除</Button
           >

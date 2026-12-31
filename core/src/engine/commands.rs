@@ -1,6 +1,66 @@
 use super::*;
 
 impl Machine {
+    // Keep manual and imported preferences on the same validation, rollback and retry path.
+    fn apply_preferences(&mut self, p: Preferences) -> Result<(), String> {
+        p.validate()?;
+        let old = self.config.prefs.clone();
+        if self.wanted && p.adapter_id != old.adapter_id {
+            return Err("请先断开连接再切换网卡".into());
+        }
+        if self.wanted && (p.server_ip != old.server_ip || p.server_port != old.server_port) {
+            return Err("请先断开连接再修改认证服务器".into());
+        }
+        if p.adapter_id != old.adapter_id
+            && !p.adapter_id.is_empty()
+            && !self.view.adapters.iter().any(|a| a.id == p.adapter_id)
+        {
+            return Err("所选网卡不可用".into());
+        }
+        if self.view.demo && (p.start_at_login || p.auto_login || p.hotkey) {
+            return Err("演示模式不会修改系统启动或快捷键设置".into());
+        }
+        if p.auto_login && self.config.account_hint.is_empty() {
+            return Err("请先在登录时勾选记住密码".into());
+        }
+        let mut c = self.config.clone();
+        c.prefs = p.clone();
+        let reminder = std::mem::take(&mut c.prefs.reminder);
+        if let Some(id) = self.profile_id() {
+            c.account_data.entry(id.to_string()).or_default().reminder = reminder.clone();
+        }
+        if old.start_at_login != p.start_at_login {
+            platform::startup(p.start_at_login)?
+        }
+        if let Err(e) = self.commit(c) {
+            if old.start_at_login != p.start_at_login {
+                let _ = platform::startup(old.start_at_login);
+            }
+            return Err(e);
+        }
+        if self.profile_id().is_none() {
+            self.temporary_data.reminder = reminder;
+        }
+        self.refresh();
+        if !p.retry && matches!(self.view.status.as_str(), "waiting" | "retrying") {
+            self.release();
+            self.state("offline", "已取消自动重连");
+        }
+        Ok(())
+    }
+
+    fn require_billing_session(&self, session: &BillingSession) -> Result<(), String> {
+        if self.view.status != "online"
+            || !self.wanted
+            || self.suspended
+            || session.generation != self.generation
+            || &self.view.billing_session() != session
+        {
+            return Err("连接或账号已变化，请在当前会话重新同步".into());
+        }
+        Ok(())
+    }
+
     pub(super) async fn handle(&mut self, command: Command) -> Answer {
         match command {
             Command::Connect {
@@ -66,52 +126,7 @@ impl Machine {
                 }
                 self.forget_accounts(Some(&id))?;
             }
-            Command::Save(p) => {
-                p.validate()?;
-                let old = self.config.prefs.clone();
-                if self.wanted && p.adapter_id != old.adapter_id {
-                    return Err("请先断开连接再切换网卡".into());
-                }
-                if self.wanted && (p.server_ip != old.server_ip || p.server_port != old.server_port)
-                {
-                    return Err("请先断开连接再修改认证服务器".into());
-                }
-                if p.adapter_id != old.adapter_id
-                    && !p.adapter_id.is_empty()
-                    && !self.view.adapters.iter().any(|a| a.id == p.adapter_id)
-                {
-                    return Err("所选网卡不可用".into());
-                }
-                if self.view.demo && (p.start_at_login || p.auto_login || p.hotkey) {
-                    return Err("演示模式不会修改系统启动或快捷键设置".into());
-                }
-                if p.auto_login && self.config.account_hint.is_empty() {
-                    return Err("请先在登录时勾选记住密码".into());
-                }
-                let mut c = self.config.clone();
-                c.prefs = p.clone();
-                let reminder = std::mem::take(&mut c.prefs.reminder);
-                if let Some(id) = self.profile_id() {
-                    c.account_data.entry(id.to_string()).or_default().reminder = reminder.clone();
-                }
-                if old.start_at_login != p.start_at_login {
-                    platform::startup(p.start_at_login)?
-                }
-                if let Err(e) = self.commit(c) {
-                    if old.start_at_login != p.start_at_login {
-                        let _ = platform::startup(old.start_at_login);
-                    }
-                    return Err(e);
-                }
-                if self.profile_id().is_none() {
-                    self.temporary_data.reminder = reminder;
-                }
-                self.refresh();
-                if !p.retry && matches!(self.view.status.as_str(), "waiting" | "retrying") {
-                    self.release();
-                    self.state("offline", "已取消自动重连");
-                }
-            }
+            Command::Save(p) => self.apply_preferences(p)?,
             Command::Forget => {
                 if self.wanted {
                     return Err("请先断开连接再清除保存的账号".into());
@@ -126,18 +141,13 @@ impl Machine {
                     .map_err(|_| "读取历史失败".into())
             }
             Command::ExportCsv => {
-                let csv = self
-                    .history
-                    .export_csv()
-                    .map_err(|_| "导出流量 CSV 失败")?;
+                let csv = self.history.export_csv().map_err(|_| "导出流量 CSV 失败")?;
                 let mut saved_path = String::new();
                 if let Some(dir) = &self.dir {
                     let exports = dir.join("exports");
                     if std::fs::create_dir_all(&exports).is_ok() {
-                        let name = format!(
-                            "jlu-history-{}.csv",
-                            Local::now().format("%Y%m%d-%H%M%S")
-                        );
+                        let name =
+                            format!("jlu-history-{}.csv", Local::now().format("%Y%m%d-%H%M%S"));
                         let file = exports.join(name);
                         if std::fs::write(&file, csv.as_bytes()).is_ok() {
                             saved_path = file.to_string_lossy().into_owned();
@@ -155,16 +165,13 @@ impl Machine {
                     preferences: prefs,
                     reminder: self.account_data().reminder,
                 };
-                let text = serde_json::to_string_pretty(&backup)
-                    .map_err(|_| "生成配置备份失败")?;
+                let text = serde_json::to_string_pretty(&backup).map_err(|_| "生成配置备份失败")?;
                 let mut saved_path = String::new();
                 if let Some(dir) = &self.dir {
                     let exports = dir.join("exports");
                     if std::fs::create_dir_all(&exports).is_ok() {
-                        let name = format!(
-                            "jlu-config-{}.json",
-                            Local::now().format("%Y%m%d-%H%M%S")
-                        );
+                        let name =
+                            format!("jlu-config-{}.json", Local::now().format("%Y%m%d-%H%M%S"));
                         let file = exports.join(name);
                         if std::fs::write(&file, text.as_bytes()).is_ok() {
                             saved_path = file.to_string_lossy().into_owned();
@@ -193,26 +200,13 @@ impl Machine {
                 } else if next_prefs.auto_login && self.config.account_hint.is_empty() {
                     next_prefs.auto_login = false;
                 }
-                let mut c = self.config.clone();
-                let reminder = std::mem::take(&mut next_prefs.reminder);
-                c.prefs = next_prefs.clone();
-                if let Some(id) = self.profile_id() {
-                    c.account_data.entry(id.to_string()).or_default().reminder = reminder.clone();
-                }
-                if old.start_at_login != next_prefs.start_at_login && !self.view.demo {
-                    platform::startup(next_prefs.start_at_login)?;
-                }
-                self.commit(c)?;
-                if self.profile_id().is_none() {
-                    self.temporary_data.reminder = reminder;
-                }
-                self.refresh();
+                self.apply_preferences(next_prefs)?;
                 return Ok(json!({ "ok": true }));
             }
             Command::StartSpeed(target) => self.start_speed(target)?,
-            Command::CancelSpeed => self.cancel_speed(),
+            Command::CancelSpeed => self.cancel_speed().await,
             Command::Clear => {
-                self.cancel_speed();
+                self.cancel_speed().await;
                 self.history.clear().map_err(|_| "无法清空历史")?;
                 self.view.speed = crate::speed::Progress {
                     stage: "idle",
@@ -229,10 +223,12 @@ impl Machine {
                 return Ok(json!(usage));
             }
             Command::SaveBilling {
+                session,
                 balance_yuan,
                 registered_mac,
                 clear,
             } => {
+                self.require_billing_session(&session)?;
                 let mut c = self.account_data();
                 if clear {
                     c.billing = Default::default();
@@ -258,7 +254,8 @@ impl Machine {
                 }
                 self.save_account_data(c)?;
             }
-            Command::ImportPortalText(text) => {
+            Command::ImportPortalText { session, text } => {
+                self.require_billing_session(&session)?;
                 let parsed = store::parse_portal_text(&text);
                 if parsed.balance_cents.is_none() && parsed.registered_mac.is_none() {
                     return Err(
@@ -318,7 +315,7 @@ impl Machine {
             Command::UiVisible(v) => {
                 self.ui_visible = v;
                 if !v {
-                    self.cancel_speed();
+                    self.cancel_speed().await;
                 }
                 if v {
                     self.prune_samples(now());

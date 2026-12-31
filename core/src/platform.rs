@@ -13,6 +13,12 @@ mod imp;
 
 pub use imp::*;
 
+#[cfg(any(unix, test))]
+#[path = "platform/unix_vault.rs"]
+mod unix_vault;
+#[cfg(unix)]
+pub use unix_vault::Vault;
+
 pub(crate) fn short_hash(s: &str) -> String {
     Sha256::digest(s.as_bytes())[..6]
         .iter()

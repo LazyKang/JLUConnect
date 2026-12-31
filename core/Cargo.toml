@@ -18,5 +18,13 @@ zeroize = "1.8"
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-openssl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+
 [dev-dependencies]
+# Run Unix vault migration tests against the keyring mock on Windows, too.
+keyring = { version = "3.6.3", default-features = false }
 tokio = { workspace = true, features = ["test-util"] }

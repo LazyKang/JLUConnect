@@ -1,6 +1,6 @@
 {
   "productName": "吉连",
-  "version": "0.9.0",
+  "version": "0.10.1",
   "identifier": "cn.jluconnect.desktop.rust",
   "build": {
     "frontendDist": "../frontend/dist",

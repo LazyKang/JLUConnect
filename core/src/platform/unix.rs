@@ -1,12 +1,12 @@
-//! Unix (macOS / Linux) platform implementation using std + OS utilities (zero extra crates).
+//! Unix (macOS / Linux) platform implementation using OS utilities.
 use super::{physical, route_category, short_hash, Adapter, SystemProxy, WirelessScene};
-use crate::auth::{Failure, Login, CAMPUS, PORT};
+use crate::auth::{Failure, CAMPUS, PORT};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
     net::{Ipv4Addr, Ipv6Addr},
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -97,7 +97,7 @@ fn parse_mac(s: &str) -> Option<[u8; 6]> {
     (out != [0; 6]).then_some(out)
 }
 
-fn route_interface(target: Ipv4Addr) -> Option<String> {
+fn route_interface(target: impl ToString) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let out = Command::new("ip")
@@ -347,54 +347,6 @@ pub fn port_owner_on(_ip: Option<Ipv4Addr>, _port: u16) -> Result<Option<String>
     Ok(None)
 }
 
-pub struct Vault(PathBuf);
-impl Vault {
-    pub fn new(dir: &Path) -> Self {
-        Self(dir.join(".cred-default"))
-    }
-    pub fn for_account(dir: &Path, account_id: &str) -> Self {
-        let safe: String = account_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-            .collect();
-        Self(dir.join(format!(".cred-{safe}")))
-    }
-    pub fn save(&self, login: &Login) -> Result<(), Failure> {
-        if let Some(parent) = self.0.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let payload = serde_json::json!({
-            "user": login.user,
-            "password": login.password.as_str(),
-        })
-        .to_string();
-        fs::write(&self.0, payload).map_err(|_| Failure::CredentialStore)?;
-        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o600));
-        Ok(())
-    }
-    pub fn read(&self) -> Result<Login, Failure> {
-        let raw = fs::read_to_string(&self.0).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Failure::MissingCredential
-            } else {
-                Failure::CredentialStore
-            }
-        })?;
-        let val: serde_json::Value =
-            serde_json::from_str(&raw).map_err(|_| Failure::CredentialStore)?;
-        let user = val["user"].as_str().ok_or(Failure::CredentialStore)?;
-        let pass = val["password"].as_str().ok_or(Failure::CredentialStore)?;
-        Login::new(user.to_string(), pass.to_string())
-    }
-    pub fn forget(&self) -> Result<(), Failure> {
-        match fs::remove_file(&self.0) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(Failure::CredentialStore),
-        }
-    }
-}
-
 pub fn copy_text(text: &str) -> bool {
     #[cfg(target_os = "macos")]
     let bin = "pbcopy";
@@ -515,11 +467,64 @@ pub fn route_to(target: Ipv4Addr, selected_index: u32) -> &'static str {
     }
 }
 
+pub(crate) fn v6_on_adapter(target: Ipv6Addr, adapter: &Adapter) -> bool {
+    route_interface(target).as_deref() == Some(adapter.id.as_str())
+}
+
+pub(crate) fn transfer_counters(adapter: &Adapter) -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let root = PathBuf::from("/sys/class/net")
+            .join(&adapter.id)
+            .join("statistics");
+        let count = |name| {
+            fs::read_to_string(root.join(name))
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        };
+        Some((count("rx_bytes")?, count("tx_bytes")?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = adapter;
+        None
+    }
+}
+
+pub(crate) fn echo6_from(source: Ipv6Addr, target: Ipv6Addr) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    let out = Command::new("ping6")
+        .args(["-c", "1", "-S", &source.to_string(), &target.to_string()])
+        .output()
+        .ok()?;
+    #[cfg(not(target_os = "macos"))]
+    let out = Command::new("ping")
+        .args([
+            "-6",
+            "-c",
+            "1",
+            "-W",
+            "1",
+            "-I",
+            &source.to_string(),
+            &target.to_string(),
+        ])
+        .output()
+        .ok()?;
+    parse_echo(out)
+}
+
 pub(crate) fn echo_from(_source: Ipv4Addr, target: Ipv4Addr) -> Option<u32> {
     let out = Command::new("ping")
         .args(["-c", "1", "-W", "1", &target.to_string()])
         .output()
         .ok()?;
+    parse_echo(out)
+}
+
+fn parse_echo(out: std::process::Output) -> Option<u32> {
     if !out.status.success() {
         return None;
     }

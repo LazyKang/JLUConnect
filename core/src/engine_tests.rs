@@ -186,9 +186,10 @@ async fn demo_billing_import_and_gateway_usage_work() {
     until(&c, "online").await;
     assert!(c.snapshot().gateway_usage.is_some());
     let imported = c
-        .ask(Command::ImportPortalText(
-            "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
-        ))
+        .ask(Command::ImportPortalText {
+            session: c.snapshot().billing_session(),
+            text: "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
+        })
         .await
         .unwrap();
     assert_eq!(imported["balanceCents"], 4000);
@@ -197,6 +198,7 @@ async fn demo_billing_import_and_gateway_usage_work() {
     assert!(snap.billing.mac_mismatch);
     assert_eq!(snap.billing.source, "portal");
     c.ask(Command::SaveBilling {
+        session: c.snapshot().billing_session(),
         balance_yuan: None,
         registered_mac: Some("02:00:00:00:00:98".into()),
         clear: false,
@@ -211,6 +213,7 @@ async fn demo_billing_import_and_gateway_usage_work() {
     assert!(text.contains("登记 MAC 核对"));
     assert!(!text.contains("02:00:00:00:00:99"));
     c.ask(Command::SaveBilling {
+        session: c.snapshot().billing_session(),
         balance_yuan: None,
         registered_mac: None,
         clear: true,
@@ -329,9 +332,10 @@ async fn account_switch_isolates_billing_mac_reminders_and_gateway() {
     m.view.session_account_id = a.clone();
     m.wanted = true;
     m.state("online", "mock");
-    m.handle(Command::ImportPortalText(
-        "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
-    ))
+    m.handle(Command::ImportPortalText {
+        session: m.view.billing_session(),
+        text: "账户余额：40.00 元\n登记MAC地址：02-00-00-00-00-99".into(),
+    })
     .await
     .unwrap();
     let mut data = m.account_data();
@@ -379,7 +383,10 @@ async fn temporary_account_does_not_change_default_account_billing() {
     m.commit(fake_accounts()).unwrap();
     m.view.temporary_account = true;
     m.view.session_account_id = store::account_id("visitor");
+    m.wanted = true;
+    m.state("online", "mock");
     m.handle(Command::SaveBilling {
+        session: m.view.billing_session(),
         balance_yuan: Some(7.),
         registered_mac: None,
         clear: false,
@@ -471,7 +478,10 @@ fn graph_discards_old_data_after_window_closes() {
 #[tokio::test(start_paused = true)]
 async fn old_gateway_data_falls_back_to_local_estimate() {
     let mut m = mock_machine();
+    m.wanted = true;
+    m.state("online", "mock");
     m.handle(Command::SaveBilling {
+        session: m.view.billing_session(),
         balance_yuan: Some(23.5),
         registered_mac: None,
         clear: false,
@@ -498,24 +508,27 @@ async fn old_gateway_data_falls_back_to_local_estimate() {
 async fn speed_cancels_on_window_close_and_clear_discards_results() {
     let c = Controller::start(true).unwrap();
     until(&c, "online").await;
-    c.ask(Command::StartSpeed(crate::speed::Target::Cernet))
+    c.ask(Command::StartSpeed(crate::speed::Target::Cernet.into()))
         .await
         .unwrap();
     assert!(c
-        .ask(Command::StartSpeed(crate::speed::Target::Cernet))
+        .ask(Command::StartSpeed(crate::speed::Target::Cernet.into()))
         .await
         .is_err());
     c.ask(Command::UiVisible(false)).await.unwrap();
     assert_eq!(c.snapshot().speed.stage, "cancelled");
     assert!(c.snapshot().speed.live.is_none());
     c.ask(Command::UiVisible(true)).await.unwrap();
-    c.ask(Command::StartSpeed(crate::speed::Target::Cernet))
+    c.ask(Command::StartSpeed(crate::speed::Target::Cernet.into()))
         .await
         .unwrap();
     let mut rx = c.follow();
     time::timeout(
         Duration::from_secs(5),
-        rx.wait_for(|s| s.speed.stage == "download" && s.speed.live.as_ref().is_some_and(|l| l.download.is_some())),
+        rx.wait_for(|s| {
+            s.speed.stage == "download"
+                && s.speed.live.as_ref().is_some_and(|l| l.download.is_some())
+        }),
     )
     .await
     .unwrap()
@@ -533,20 +546,20 @@ async fn speed_cancels_on_window_close_and_clear_discards_results() {
         crate::speed::Target::Cernet
     );
     assert!(c.snapshot().speed.live.is_none());
-    c.ask(Command::StartSpeed(crate::speed::Target::Cloudflare))
+    c.ask(Command::StartSpeed(crate::speed::Target::Cloudflare.into()))
         .await
         .unwrap();
     c.ask(Command::Clear).await.unwrap();
     time::sleep(Duration::from_secs(3)).await;
     assert!(c.snapshot().speed.history.is_empty());
     assert_eq!(c.snapshot().speed.stage, "idle");
-    c.ask(Command::StartSpeed(crate::speed::Target::Campus))
+    c.ask(Command::StartSpeed(crate::speed::Target::Campus.into()))
         .await
         .unwrap();
     c.ask(Command::Disconnect).await.unwrap();
     assert_eq!(c.snapshot().speed.stage, "cancelled");
     assert!(c
-        .ask(Command::StartSpeed(crate::speed::Target::Campus))
+        .ask(Command::StartSpeed(crate::speed::Target::Campus.into()))
         .await
         .is_err());
     c.ask(Command::Quit).await.unwrap();
@@ -566,4 +579,129 @@ async fn export_csv_config_backup_and_demo_repair_work() {
     let rep = c.repair("flush_dns".into()).await.unwrap();
     assert!(rep["message"].as_str().unwrap().contains("DNS"));
     c.ask(Command::Quit).await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_should_receive_detected_wifi() {
+    let mut m = mock_machine();
+    m.view.demo = false;
+    assert!(!m.wanted);
+    assert_eq!(m.view.status, "offline");
+    m.received(
+        m.generation,
+        Signal::Wireless(platform::WirelessScene::classify("JLU.WIFI", false)),
+    )
+    .await;
+    assert_eq!(
+        m.view.wireless.kind, "jlu_wifi",
+        "Wi-Fi result should reach the login page"
+    );
+    m.received(
+        m.generation + 1,
+        Signal::Wireless(platform::WirelessScene::none()),
+    )
+    .await;
+    assert_eq!(m.view.wireless.kind, "jlu_wifi");
+    m.received(m.generation, Signal::Online).await;
+    assert_eq!(m.view.status, "offline");
+    m.suspended = true;
+    m.received(
+        m.generation,
+        Signal::Wireless(platform::WirelessScene::none()),
+    )
+    .await;
+    assert_eq!(m.view.wireless.kind, "jlu_wifi");
+}
+
+#[tokio::test(start_paused = true)]
+async fn portal_result_must_not_apply_to_later_account() {
+    let mut m = mock_machine();
+    m.view.demo = false;
+    m.commit(fake_accounts()).unwrap();
+    let a = m.config.active_account_id.clone();
+    let b = m.config.accounts[1].id.clone();
+    assert_ne!(a, b);
+    m.view.session_account_id = a;
+    m.wanted = true;
+    m.state("online", "mock A");
+    // A returns a delayed portal response after switching to B.
+    let pending = Command::ImportPortalText {
+        session: m.view.billing_session(),
+        text: "账户余额：42.50 元\n登记MAC地址：02-00-00-00-00-99".into(),
+    };
+    m.handle(Command::SelectAccount {
+        id: b.clone(),
+        label: None,
+    })
+    .await
+    .unwrap();
+    m.handle(Command::Disconnect).await.unwrap();
+    m.view.session_account_id = b.clone();
+    m.wanted = true;
+    m.state("online", "mock B");
+    assert!(m.account_data().billing.synced_balance_cents.is_none());
+    assert!(m.handle(pending).await.is_err());
+    assert!(m.account_data().billing.registered_mac.is_empty());
+    assert_eq!(
+        m.config
+            .account_data
+            .get(&b)
+            .and_then(|p| p.billing.synced_balance_cents),
+        None,
+        "new profile must remain unchanged"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn config_import_disabling_retry_should_stop_countdown() {
+    let c = Controller::start(true).unwrap();
+    until(&c, "online").await;
+    let raw = c.ask(Command::ExportConfig).await.unwrap();
+    let mut backup: store::ConfigBackup =
+        serde_json::from_str(raw["json"].as_str().unwrap()).unwrap();
+    backup.preferences.retry = false;
+    c.ask(Command::Simulate(Failure::HeartbeatTimeout))
+        .await
+        .unwrap();
+    assert_eq!(c.snapshot().status, "retrying");
+    c.ask(Command::ImportConfig(
+        serde_json::to_string(&backup).unwrap(),
+    ))
+    .await
+    .unwrap();
+    assert!(!c.snapshot().preferences.retry);
+    time::sleep(Duration::from_secs(12)).await;
+    let s = c.snapshot();
+    c.ask(Command::Quit).await.unwrap();
+    assert_eq!(
+        s.status, "offline",
+        "stored retry=false should work like the switch"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_and_account_change_invalidate_billing_imports() {
+    let mut m = mock_machine();
+    m.view.demo = false;
+    m.commit(fake_accounts()).unwrap();
+    m.view.session_account_id = m.config.active_account_id.clone();
+    m.wanted = true;
+    m.state("online", "mock");
+    let before = m.view.billing_session();
+    let import = |session| Command::ImportPortalText {
+        session,
+        text: "账户余额：42.50 元".into(),
+    };
+    m.view.session_account_id = m.config.accounts[1].id.clone();
+    assert!(m.handle(import(before.clone())).await.is_err());
+    m.view.session_account_id = m.config.active_account_id.clone();
+    m.handle(Command::Disconnect).await.unwrap();
+    assert!(m.handle(import(before.clone())).await.is_err());
+    m.wanted = true;
+    m.view.session_account_id = m.config.active_account_id.clone();
+    m.state("online", "same account");
+    assert!(m.handle(import(before)).await.is_err());
+    assert!(m.account_data().billing.synced_balance_cents.is_none());
+    m.handle(import(m.view.billing_session())).await.unwrap();
+    assert_eq!(m.account_data().billing.synced_balance_cents, Some(4250));
 }

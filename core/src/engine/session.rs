@@ -40,8 +40,9 @@ impl Machine {
         self.view.retry_at = None;
     }
     pub(super) async fn stop(&mut self) {
-        self.cancel_speed();
+        self.cancel_speed().await;
         self.generation += 1;
+        self.view.generation = self.generation;
         if let Some(Worker { stop, mut task, .. }) = self.worker.take() {
             let _ = stop.send(());
             if time::timeout(Duration::from_millis(1200), &mut task)
@@ -191,7 +192,11 @@ impl Machine {
         });
     }
     pub(super) async fn received(&mut self, generation: u64, signal: Signal) {
-        if generation != self.generation || !self.wanted || self.suspended {
+        // Network environment changes also belong on the login screen.
+        if generation != self.generation
+            || self.suspended
+            || (!self.wanted && !matches!(&signal, Signal::Wireless(_)))
+        {
             return;
         }
         match signal {
@@ -362,7 +367,7 @@ impl Machine {
             };
             if self.worker.is_some() {
                 if !still_bound {
-                    self.cancel_speed();
+                    self.cancel_speed().await;
                     self.loss_ticks += 1;
                     if self.loss_ticks >= 2 {
                         self.loss_ticks = 0;

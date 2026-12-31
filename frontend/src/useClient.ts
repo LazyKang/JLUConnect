@@ -169,14 +169,16 @@ export function useClient() {
   async function sync() {
     state.value = await api.state()
   }
-  async function run(job: () => Promise<unknown>, message?: string) {
-    if (busy.value) return
+  async function run(job: () => Promise<unknown>, message?: string): Promise<boolean> {
+    if (busy.value) return false
     busy.value = true
     try {
       await job()
       if (message) tell(message)
+      return true
     } catch (e) {
       tell(e)
+      return false
     } finally {
       busy.value = false
       try {
@@ -232,11 +234,14 @@ export function useClient() {
     await run(() => api.action(what))
   }
   const portal = () => run(() => api.action('portal'))
-  const portalSync = () =>
-    run(
-      () => api.action('portal_sync'),
-      state.value?.demo ? '演示模式：已模拟同步营业厅数据' : '已打开内置营业厅，登录后将自动同步',
+  const portalSync = () => {
+    const view = state.value
+    if (!view || !online.value) return tell('请先连接校园网')
+    return run(
+      () => api.portalSync(view),
+      view.demo ? '演示模式：已模拟同步营业厅数据' : '已打开内置营业厅，登录后将自动同步',
     )
+  }
   const wifiPortal = () => run(() => api.action('wifi_portal'))
   const demo = () => run(() => api.action('demo'))
   const refreshGateway = () => run(() => api.action('refresh_gateway'), '已刷新校方计费数据')
@@ -254,39 +259,38 @@ export function useClient() {
       busy.value = false
     }
   }
-  async function exportCsv() {
-    try {
-      const res = await api.action<{ csv: string; path: string }>('export_csv')
+  async function exportData(kind: 'csv' | 'config') {
+    if (busy.value) return
+    const label = kind === 'csv' ? '流量报表' : '配置备份'
+    await run(async () => {
+      const result = await api.action<{ path: string; csv?: string; json?: string }>('export_' + kind)
+      const text = kind === 'csv' ? result.csv : result.json
+      let copied = false
       try {
-        await navigator.clipboard.writeText(res.csv)
-      } catch {}
-      tell(res.path ? '已导出 CSV 并复制到剪贴板' : '已复制 30 日流量 CSV')
-    } catch (e) {
-      tell(e)
-    }
+        if (text) {
+          await navigator.clipboard.writeText(text)
+          copied = true
+        }
+      } catch {
+        // A file may still have been saved when the OS denied clipboard access.
+      }
+      if (result.path) {
+        tell(label + (copied ? '已保存到 exports 并复制' : '已保存到 exports，剪贴板写入失败'))
+      } else if (copied) {
+        tell(label + (state.value?.demo ? '已复制（演示模式不保存文件）' : '已复制，文件保存失败'))
+      } else {
+        tell(label + '导出失败，未保存文件也未写入剪贴板')
+      }
+    })
   }
-  async function exportConfig() {
-    try {
-      const res = await api.action<{ json: string; path: string }>('export_config')
-      try {
-        await navigator.clipboard.writeText(res.json)
-      } catch {}
-      tell(res.path ? '已备份配置 JSON（不含密码）并复制' : '已复制配置备份 JSON（不含密码）')
-    } catch (e) {
-      tell(e)
-    }
-  }
+  const exportCsv = () => exportData('csv')
+  const exportConfig = () => exportData('config')
   async function importConfig(raw: string) {
     if (!raw.trim()) {
       tell('请先粘贴导出的配置 JSON')
       return false
     }
-    try {
-      await run(() => api.importConfig(raw), '配置已导入（保留现有账号与密码）')
-      return true
-    } catch {
-      return false
-    }
+    return run(() => api.importConfig(raw), '配置已导入（保留现有账号与密码）')
   }
   async function selectAccount(id: string) {
     await run(() => api.manageAccount('select', id), '已切换默认账号')
@@ -373,7 +377,7 @@ export function useClient() {
     showCalibrate.value = false
   }
   watch(
-    [() => state.value?.sessionAccountId, () => state.value?.temporaryAccount, () => state.value?.connectedAt],
+    [() => state.value?.sessionAccountId, () => state.value?.temporaryAccount, () => state.value?.generation],
     resetAccountForm,
   )
   const main = useTemplateRef<HTMLElement>('main')
@@ -426,6 +430,16 @@ export function useClient() {
         const diag = await api.action<Diagnosis>('doctor')
         if (!diag.demo || diag.connectivity?.internet !== 'ok' || h.days.length !== 7 || state.value.status !== 'online')
           throw Error('自检状态错误')
+        // The hidden self-check runs only on a synthetic session with an in-memory database.
+        const demoView = state.value
+        await api.portalSync(demoView)
+        if ((await api.state()).billing?.estimatedBalanceCents !== 6000)
+          throw Error('模拟营业厅同步失败')
+        const stale = { ...demoView, generation: demoView.generation + 1 }
+        const rejected = await api.importPortal(stale, '余额 88 元').then(() => false, () => true)
+        if (!rejected || (await api.state()).billing?.estimatedBalanceCents !== 6000)
+          throw Error('已过期的计费结果未被拦截')
+        await api.saveBilling(demoView, null, null, true)
         for (const view of views) {
           page.value = view.id
           await nextTick()
@@ -433,11 +447,15 @@ export function useClient() {
           if (!document.querySelector('[data-view="' + view.id + '"]')) throw Error('页面加载失败')
           if (view.id === 'speed') {
             const before = state.value.speed.history.length
-            await api.action('speed_start')
+            await api.startSpeed({ target: null, family: 'ipv6' })
             for (let i = 0; i < 65 && state.value.speed.history.length === before; i++)
               await new Promise((r) => setTimeout(r, 100))
             if (state.value.speed.history.length !== before + 1 || state.value.speed.stage !== 'complete')
               throw Error('模拟测速未送达界面')
+            const result = state.value.speed.history[0]
+            if (result.target !== 'cernet' || result.details?.family !== 'ipv6' ||
+                !result.details.automatic || !result.details.nicDownload)
+              throw Error('模拟测速参数或网卡对照数据缺失')
           }
         }
         page.value = 'home'
