@@ -1,7 +1,7 @@
 ; JLU Connect (吉连) Inno Setup 6 Installer Script
 ; Build with: .\scripts\Build-Installer.ps1
 #ifndef AppVersion
-  #define AppVersion "0.10.1"
+  #define AppVersion "0.10.2"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\out"

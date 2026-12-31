@@ -7,3 +7,4 @@ pub mod log;
 pub mod platform;
 pub mod speed;
 pub mod store;
+pub mod update;

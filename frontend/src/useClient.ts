@@ -1,6 +1,6 @@
 import { computed, ref, useTemplateRef, shallowRef, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { LayoutDashboard, ChartNoAxesCombined, Activity, CircleUserRound, Settings2, Monitor, Moon, Sun, Gauge } from 'lucide-vue-next'
-import { api, duration, type Snapshot, type Prefs, type Report, type Diagnosis } from './api'
+import { api, duration, type Snapshot, type Prefs, type Report, type Diagnosis, type UpdateInfo } from './api'
 import { useNetwork } from './useNetwork'
 
 export function useClient() {
@@ -285,6 +285,39 @@ export function useClient() {
   }
   const exportCsv = () => exportData('csv')
   const exportConfig = () => exportData('config')
+  const updateInfo = shallowRef<UpdateInfo | null>(null)
+  const checkingUpdate = ref(false)
+  const installingUpdate = ref(false)
+  const updateError = ref('')
+  async function checkUpdate() {
+    if (checkingUpdate.value || installingUpdate.value) return
+    checkingUpdate.value = true
+    updateError.value = ''
+    try {
+      const info = await api.action<UpdateInfo>('check_update')
+      updateInfo.value = info
+      tell(info.hasUpdate ? `发现新版本 v${info.latest}` : `当前已是最新版本（v${info.current}）`)
+    } catch (e) {
+      updateError.value = String(e)
+      tell(e)
+    } finally {
+      checkingUpdate.value = false
+    }
+  }
+  async function installUpdate() {
+    const info = updateInfo.value
+    if (!info || installingUpdate.value) return
+    installingUpdate.value = true
+    try {
+      const res = await api.installUpdate(info.installerUrl, info.sha256Url, info.installerName)
+      tell(res?.message || '正在启动覆盖安装…')
+    } catch (e) {
+      tell(e)
+    } finally {
+      installingUpdate.value = false
+    }
+  }
+  const openReleases = () => run(() => api.action('open_releases'))
   async function importConfig(raw: string) {
     if (!raw.trim()) {
       tell('请先粘贴导出的配置 JSON')
@@ -534,6 +567,13 @@ export function useClient() {
     exportCsv,
     exportConfig,
     importConfig,
+    updateInfo,
+    checkingUpdate,
+    installingUpdate,
+    updateError,
+    checkUpdate,
+    installUpdate,
+    openReleases,
     selectAccount,
     exportDiag,
     saveServer,

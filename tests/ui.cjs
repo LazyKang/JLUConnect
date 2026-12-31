@@ -167,6 +167,24 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
             window.__importedConfig = payload.text
             return { ok: true }
           }
+          if (cmd === 'action' && payload.op === 'check_update')
+            return {
+              current: '0.10.2',
+              latest: '0.10.9',
+              hasUpdate: true,
+              notes: '测试新版本更新说明',
+              releaseUrl: 'https://github.com/LazyKang/JLUConnect/releases/tag/v0.10.9',
+              installerName: 'JLUConnect-Setup-0.10.9-x64.exe',
+              installerUrl: 'https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe',
+              sha256Url: 'https://github.com/LazyKang/JLUConnect/releases/download/v0.10.9/JLUConnect-Setup-0.10.9-x64.exe.sha256',
+              canAutoInstall: true,
+              portable: false,
+              demo: true,
+            }
+          if (cmd === 'install_update') {
+            window.__installedUpdate = payload.installerName
+            return { message: '校验通过，正在启动覆盖安装…' }
+          }
           if (cmd === 'action' && payload.op === 'connectivity') return health
           if (cmd === 'action' && payload.op === 'doctor')
             return { connectivity: health, proxyDead: true, proxyEnabled: true, checks: [{ name: '演示网卡', hint: '检查正常', ok: true }], demo: true }
@@ -352,6 +370,10 @@ if (!browserExe) throw Error('请通过 JLU_BROWSER 指定本地 Edge 或 Chromi
     await page.getByText('¥ 60.00').waitFor()
     assert.deepEqual(await page.evaluate(() => window.__portalOwner), owner)
     await nav('设置')
+    await button('检查更新').click()
+    await page.getByText('发现新版本 v0.10.9（当前 v0.10.2）', { exact: true }).waitFor()
+    await button('下载并覆盖安装').click()
+    assert.equal(await page.evaluate(() => window.__installedUpdate), 'JLUConnect-Setup-0.10.9-x64.exe')
     await button('导出配置').click()
     await page.getByText('配置备份导出失败', { exact: false }).waitFor()
     await page.evaluate(() => { window.__exportPath = 'exports/test.json' })

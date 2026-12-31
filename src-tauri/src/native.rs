@@ -85,6 +85,18 @@ mod imp {
             );
         }
     }
+    pub fn open_releases() {
+        unsafe {
+            ShellExecuteW(
+                null_mut(),
+                wide("open").as_ptr(),
+                wide(jlu_core::update::RELEASES_URL).as_ptr(),
+                null(),
+                null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
     pub fn notify(title: &str, body: &str, warning: bool) {
         let raw = HWND_CELL.load(Ordering::Acquire);
         if raw == 0 {
@@ -309,6 +321,9 @@ mod imp {
     }
     pub fn open_wifi_portal() {
         open_target("http://10.100.61.3/");
+    }
+    pub fn open_releases() {
+        open_target(jlu_core::update::RELEASES_URL);
     }
     pub fn notify(title: &str, body: &str, _warning: bool) {
         #[cfg(target_os = "macos")]

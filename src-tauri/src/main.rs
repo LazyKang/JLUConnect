@@ -296,6 +296,23 @@ async fn start_speed(
     d.controller.ask(Command::StartSpeed(options)).await
 }
 #[tauri::command]
+async fn install_update(
+    d: tauri::State<'_, Desktop>,
+    installer_url: String,
+    sha256_url: String,
+    installer_name: String,
+) -> Result<Value, String> {
+    let demo = d.controller.snapshot().demo;
+    let msg = jlu_core::update::download_and_launch(
+        installer_url,
+        sha256_url,
+        installer_name,
+        demo,
+    )
+    .await?;
+    Ok(serde_json::json!({ "message": msg }))
+}
+#[tauri::command]
 async fn action(
     app: tauri::AppHandle,
     d: tauri::State<'_, Desktop>,
@@ -323,6 +340,15 @@ async fn action(
         }
         "export_diag" => return d.controller.diagnose(true).await,
         "refresh_gateway" => return d.controller.refresh_gateway().await,
+        "check_update" => {
+            let demo = d.controller.snapshot().demo;
+            let info = jlu_core::update::check(demo).await?;
+            return Ok(serde_json::json!(info));
+        }
+        "open_releases" if !d.checking => {
+            native::open_releases();
+            return Ok(Value::Null);
+        }
         "timeout" => Command::Simulate(Failure::NetworkTimeout),
         "kick" => Command::Simulate(Failure::KickedByOtherDevice),
         "dock_right" if !d.checking => {
@@ -907,7 +933,8 @@ fn main() -> ExitCode {
             import_portal,
             portal_sync,
             repair,
-            import_config
+            import_config,
+            install_update
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

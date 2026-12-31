@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import type { Client } from '../useClient'
 import { version as appVersion } from '../../package.json'
-import { Check, EthernetPort, FolderOpen, Download, Upload } from 'lucide-vue-next'
+import { Check, EthernetPort, FolderOpen, Download, Upload, RefreshCw, ExternalLink } from 'lucide-vue-next'
 import Toggle from '../components/Toggle.vue'
 import Button from '../components/Button.vue'
 
@@ -19,6 +19,13 @@ const {
   openLogs,
   exportConfig,
   importConfig,
+  updateInfo,
+  checkingUpdate,
+  installingUpdate,
+  updateError,
+  checkUpdate,
+  installUpdate,
+  openReleases,
   saveServer,
   resetServer,
   busy,
@@ -185,14 +192,60 @@ async function submitImport() {
       </div>
     </article>
 
-    <article class="card pad row">
-      <div>
-        <h3>吉连 · v{{ appVersion }}</h3>
-        <p class="caption">Rust · Tauri 2 · Vue 3</p>
+    <article class="card pad">
+      <div class="row">
+        <div>
+          <h3>吉连 · v{{ appVersion }}</h3>
+          <p class="caption">Rust · Tauri 2 · Vue 3</p>
+        </div>
+        <div class="row ml-auto" style="gap: 6px">
+          <Button
+            size="sm"
+            variant="primary"
+            :disabled="checkingUpdate || installingUpdate"
+            @click="checkUpdate"
+          >
+            <RefreshCw :size="13" :class="{ spin: checkingUpdate }" />
+            {{ checkingUpdate ? '检查中' : '检查更新' }}
+          </Button>
+          <Button v-if="!state.demo" size="sm" variant="ghost" @click="openLogs"
+            ><FolderOpen :size="13" />日志</Button
+          >
+        </div>
       </div>
-      <Button v-if="!state.demo" class="ml-auto" size="sm" @click="openLogs"
-        ><FolderOpen :size="13" />日志</Button
-      >
+      <div v-if="updateInfo" class="calibrate-box">
+        <p class="caption" style="color: var(--ink); font-weight: 600">
+          {{
+            updateInfo.hasUpdate
+              ? `发现新版本 v${updateInfo.latest}（当前 v${updateInfo.current}）`
+              : `当前已是最新版本（v${updateInfo.current}）`
+          }}
+        </p>
+        <p v-if="updateInfo.hasUpdate && updateInfo.notes" class="caption">
+          {{ updateInfo.notes }}
+        </p>
+        <p v-if="updateInfo.hasUpdate && updateInfo.portable" class="caption">
+          当前为便携模式，请前往发布页下载新版压缩包覆盖。
+        </p>
+        <div v-if="updateInfo.hasUpdate" class="row date quick-dates">
+          <Button
+            v-if="updateInfo.canAutoInstall"
+            size="sm"
+            variant="primary"
+            :disabled="installingUpdate"
+            @click="installUpdate"
+          >
+            <Download :size="13" />
+            {{ installingUpdate ? '校验下载中…' : '下载并覆盖安装' }}
+          </Button>
+          <Button size="sm" variant="ghost" @click="openReleases"
+            >发布页<ExternalLink :size="12" /></Button
+          >
+        </div>
+      </div>
+      <p v-else-if="updateError" class="caption warn" style="margin-top: 8px">
+        {{ updateError }}
+      </p>
     </article>
   </section>
 </template>
